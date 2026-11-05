@@ -70,15 +70,18 @@ public struct ProfileStore: Sendable {
         let bytes = try encoder.encode(ProfileArchive(profiles: profiles, previousSelection: previousSelection, automation: automation))
         guard bytes.count <= 1_048_576 else { throw ControlError.malformedMessage }
         let fm = FileManager.default
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if fm.fileExists(atPath: url.path) {
             let result = load()
             let suffix = result.issues.isEmpty ? "backup" : "corrupt-\(Int(Date().timeIntervalSince1970))"
             let preservation = url.appendingPathExtension(suffix)
             if fm.fileExists(atPath: preservation.path) { try fm.removeItem(at: preservation) }
             try fm.copyItem(at: url, to: preservation)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: preservation.path)
         }
+        // Profiles include application rules and schedules; keep them private to the user.
         try bytes.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 

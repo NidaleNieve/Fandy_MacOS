@@ -172,6 +172,19 @@ import FandyCore
     await model.waitForCollection()
     #expect(model.automation.periods.isEmpty); #expect(model.saveError != nil)
 }
+@MainActor @Test func deadlineTimeFollowsClockPreferenceAcrossRepeatedFormatting() async {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = makeAutomationModel(dir.appendingPathComponent("profiles.json"))
+    var calendar = Calendar(identifier: .gregorian); calendar.timeZone = .current
+    let date = calendar.date(from: DateComponents(year: 2026, month: 10, day: 5, hour: 15, minute: 7))!
+    #expect(model.automation.preferences.use24HourTime)
+    #expect(model.formattedTime(date) == "15:07" && model.formattedTime(date) == "15:07")
+    model.setPreferences { $0.use24HourTime = false }; await model.waitForCollection()
+    #expect(model.formattedTime(date).hasPrefix("3:07 "))
+    model.setPreferences { $0.use24HourTime = true }; await model.waitForCollection()
+    #expect(model.formattedTime(date) == "15:07")
+}
 @MainActor @Test func preferenceMutationCannotRaceAnAtomicCollectionCommit() async {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

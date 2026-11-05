@@ -17,7 +17,7 @@ Fandy has a menu-bar app and a privileged fan helper. The app chooses a profile;
 
 ## App and helper
 
-The app installs at `/Applications/Fandy.app`. ServiceManagement registers its embedded `is.dsr.fandy.fan-control-v2` daemon after Background App Activity approval. App and helper signatures must have matching teams, signing classes and expected identifiers. Each XPC peer authenticates the other.
+The app installs at `/Applications/Fandy.app`. ServiceManagement registers its embedded `is.dsr.fandy.fan-control-v2` daemon after Background App Activity approval. App and helper signatures must have matching teams, signing classes and expected identifiers; peer requirements accept only well-formed Team IDs. Each XPC peer authenticates the other.
 
 The interface accepts bounded, versioned JSON for status, leases and targets, plus automatic restoration. The old qualification endpoint is disabled in production. Hardware work runs on one serial queue. Two older daemon plists remain bundled for upgrade cleanup, which requires verified handback before removing a reachable controller.
 
@@ -45,6 +45,6 @@ The app lazily hosts editors and releases their content when windows close. Clos
 
 Sparkle reads the HTTPS GitHub appcast and verifies downloads with the embedded Ed25519 public key. System profiling is disabled. Installation waits for verified fan handback, saved configuration and removal of the old helper registration.
 
-Profiles and bounded logs live in Application Support/Fandy; the helper uses macOS unified logging. Diagnostic exports contain structured status. Configuration exports also include names, schedules and application rules. Logs and readings are not uploaded automatically.
+Profiles and bounded logs live in Application Support/Fandy, readable only by the user; the helper uses macOS unified logging. Diagnostic exports contain structured status. Configuration exports also include names, schedules and application rules. Logs and readings are not uploaded automatically.
 
 Build and verification commands are in [Building locally](docs/LOCAL_CONFIGURATION.md). Live tests follow [Hardware testing](docs/HARDWARE_GATES.md).

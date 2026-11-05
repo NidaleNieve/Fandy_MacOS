@@ -66,6 +66,7 @@ public final class SurgeRecorder {
     public init(directory: URL, maxEvents: Int = 32, maxBytes: Int = 8_388_608, maxAge: TimeInterval = 604_800) throws {
         self.directory = directory; self.maxEvents = max(1, maxEvents); self.maxBytes = max(1, maxBytes); self.maxAge = max(0, maxAge)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         try prune(now: Date())
     }
     public func record(_ sample: FanSurgeSample) throws {

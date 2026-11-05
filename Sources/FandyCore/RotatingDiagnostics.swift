@@ -41,12 +41,14 @@ public final class RotatingDiagnostics: @unchecked Sendable {
         self.directory=directory;self.limit=limit
         self.surges = try SurgeRecorder(directory: directory.appendingPathComponent("surges"))
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        // Directories from older builds may predate private creation.
+        try? FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:directory.path)
     }
+    private let encoder: JSONEncoder = { let encoder=JSONEncoder();encoder.dateEncodingStrategy = .iso8601;return encoder }()
     public func record(profile:String,snapshot:HardwareSnapshot,control:ControlDiagnostic? = nil, profileID: String? = nil) throws {
         writer.lock(); defer { writer.unlock() }
         if let control { try? surges.record(FanSurgeSample(timestamp: Date(), profileID: profileID ?? profile, snapshot: snapshot, control: control)) }
         struct Entry:Encodable { let timestamp:Date;let profile:String;let sensors:[SensorReading];let fans:[Fan];let thermalPressure:ThermalPressure;let control:ControlDiagnostic? }
-        let encoder=JSONEncoder();encoder.dateEncodingStrategy = .iso8601
         var line=try encoder.encode(Entry(timestamp:Date(),profile:profile,sensors:snapshot.sensors,fans:snapshot.fans,thermalPressure:snapshot.thermalPressure,control:control));line.append(10)
         let file=directory.appendingPathComponent("diagnostics.jsonl"),manager=FileManager.default
         let bytes=(try? manager.attributesOfItem(atPath:file.path)[.size] as? NSNumber)?.intValue ?? 0

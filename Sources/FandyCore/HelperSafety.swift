@@ -80,7 +80,8 @@ public enum PeerRequirement {
     /// Build the peer requirement from the signed team and fixed identifier.
     public static func make(team: String, identifier: String) throws -> String {
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-")
-        guard team.count == 10, team.unicodeScalars.allSatisfy({ allowed.contains($0) }), !identifier.isEmpty,
+        let teamCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        guard team.unicodeScalars.count == 10, team.unicodeScalars.allSatisfy({ teamCharacters.contains($0) }), !identifier.isEmpty,
               identifier.count <= 128, identifier.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { throw ControlError.unauthorized }
         return "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"\(identifier)\""
     }

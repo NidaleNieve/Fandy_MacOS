@@ -3,6 +3,19 @@ import AppKit
 import ServiceManagement
 import FandyCore
 
+/// Formatter creation is costly; auto-updating locale and time zone keep cached output current.
+@MainActor enum DeadlineTimeFormat {
+    private static var formatters: [Bool: DateFormatter] = [:]
+    static func string(from date: Date, use24HourTime: Bool) -> String {
+        if let formatter = formatters[use24HourTime] { return formatter.string(from: date) }
+        let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent; formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = use24HourTime ? "HH:mm" : "h:mm a"
+        formatters[use24HourTime] = formatter
+        return formatter.string(from: date)
+    }
+}
+
 struct ScheduleReview: Identifiable {
     let id = UUID()
     var remaining: [WeeklyPeriod]
@@ -88,8 +101,7 @@ extension AppModel {
         return "Default · " + (profiles.first { $0.id == automation.preferences.defaultProfileID }?.name ?? "System")
     }
     func formattedTime(_ date: Date) -> String {
-        let formatter = DateFormatter(); formatter.dateFormat = automation.preferences.use24HourTime ? "HH:mm" : "h:mm a"
-        return formatter.string(from: date)
+        DeadlineTimeFormat.string(from: date, use24HourTime: automation.preferences.use24HourTime)
     }
     func activateForever() {
         if case .forever = manualIntent?.limit, awaitingApplicationID == nil, watchedApplications.isEmpty { clearActivation(); evaluateSchedule() }

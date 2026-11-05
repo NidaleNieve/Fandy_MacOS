@@ -182,6 +182,10 @@ func fixture(at now: Double = 10, cpu: Double = 48, gpu: Double = 44, trackpad: 
     let requirement=try PeerRequirement.make(team:"QMDP23SADL",identifier:FandyIdentity.appIdentifier)
     #expect(requirement.contains("anchor apple generic"));#expect(requirement.contains(FandyIdentity.appIdentifier))
     for value in ["bad\" or true", "", "local/fandy"] { #expect(throws:(any Error).self) { try PeerRequirement.make(team:"QMDP23SADL",identifier:value) } }
+    // Apple Team IDs are ten uppercase letters or digits.
+    for team in ["qmdp23sadl", "QMDP.3SADL", "QMDP-3SADL", "QMDP23SAD", "QMDP23SADLX", "QMDP23SADÉ"] {
+        #expect(throws:(any Error).self) { try PeerRequirement.make(team:team,identifier:FandyIdentity.appIdentifier) }
+    }
 }
 @Test func boundedWireRejectsMalformedAndExcessiveData() throws {
     let req=LeaseRequest(generation:1,required:SensorRole.safety)

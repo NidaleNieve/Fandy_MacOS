@@ -94,6 +94,29 @@ import Testing
     }
 }
 
+@Test func storedConfigurationAndDiagnosticsArePrivateToTheUser() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let manager = FileManager.default
+    func mode(_ url: URL) throws -> Int? { (try manager.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue }
+    let store = ProfileStore(url: directory.appendingPathComponent("profiles.json"))
+    try store.save(BuiltInProfiles.all, previousSelection: nil)
+    try store.save(BuiltInProfiles.all, previousSelection: "system")
+    #expect(try mode(store.url) == 0o600)
+    #expect(try mode(store.url.appendingPathExtension("backup")) == 0o600)
+    #expect(store.load().issues.isEmpty && store.load().profiles == BuiltInProfiles.all)
+    // Directories created earlier with broader access are narrowed without losing records.
+    let logs = directory.appendingPathComponent("logs")
+    try manager.createDirectory(at: logs.appendingPathComponent("surges"), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+    try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: logs.path)
+    try Data("{}\n".utf8).write(to: logs.appendingPathComponent("diagnostics.1.jsonl"))
+    let log = try RotatingDiagnostics(directory: logs)
+    try log.record(profile: "fixture", snapshot: fixture())
+    #expect(try mode(logs) == 0o700)
+    #expect(try mode(logs.appendingPathComponent("surges")) == 0o700)
+    #expect(try Data(contentsOf: logs.appendingPathComponent("diagnostics.1.jsonl")) == Data("{}\n".utf8))
+}
+
 /// Filesystem and failure adapters expose writes through the same serial interface.
 private final class PersistenceWrites: @unchecked Sendable {
     private let lock = NSLock()
