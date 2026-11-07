@@ -703,6 +703,7 @@ import ServiceManagement
         guard powerLifecycle == .awake || powerLifecycle == .resuming else { return }
         if powerLifecycle == .awake { sleepResumeProfileID = machine.selected.id; sleepWasScheduled = scheduledPeriodID != nil; sleepHadManualIntent = manualIntent != nil; sleepResumeBlocked = machine.fault != nil || (defaultResumeBlocked && machine.selected.kind == .system) }
         powerLifecycle = .suspending; powerTransitionCount &+= 1
+        diagnostics?.flush()
         sleepPollingWasRunning = sleepPollingWasRunning || loop != nil
         loop?.cancel(); loop = nil
         lifecycleToken = UUID(); let token = lifecycleToken
@@ -795,6 +796,7 @@ import ServiceManagement
         if !updatePrepared && (simulation || capabilities.canRestore) { await execute(machine.fail(ControlError.invalidProfile("App quit"))) }
         await waitForCollection()
         await saveLatest()
+        diagnostics?.flush()
         // The watchdog handles any control lease left after a failed quit-time release.
         terminationReady = true
     }
@@ -812,7 +814,7 @@ import ServiceManagement
                 let status = try await client.status()
                 guard status.restoration?.verified == true else { throw ControlError.restorationUnverified }
             }
-            await waitForCollection(); pendingSave?.cancel(); await saveLatest()
+            await waitForCollection(); pendingSave?.cancel(); await saveLatest(); diagnostics?.flush()
             guard saveError == nil else { throw ControlError.invalidProfile("Save changes before updating.") }
             if client is FanXPCClient, Bundle.main.bundleIdentifier == FandyIdentity.appIdentifier,
                HelperManager.service.status != .notRegistered && HelperManager.service.status != .notFound {

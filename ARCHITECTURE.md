@@ -25,11 +25,11 @@ The interface accepts bounded, versioned JSON for status, leases and targets, pl
 
 Manual selections, temporary overrides, application rules and schedules resolve to a profile. `ControlMachine` checks readings and eligibility; `FanXPCClient` requests a connection-owned lease. The helper rechecks sensors, fan bounds, ownership and thermal pressure before applying targets.
 
-Temperature profiles need five healthy acquisitions before activation. Max needs a fresh fan snapshot and uses each fan's maximum. Accepted target requests renew the ten-second lease; status reads do not. Generations and cancellation tokens reject stale work after a switch, disconnect or System request.
+Temperature profiles need five healthy acquisitions before activation. Max needs a fresh fan snapshot and uses each fan's maximum. Accepted target requests renew the ten-second lease; status reads do not. The app resends unchanged targets every three seconds while the helper's status confirms it still holds them. Generations and cancellation tokens reject stale work after a switch, disconnect or System request.
 
 Each fan is admitted, acknowledged and targeted before the next fan. Reference adapters handle protected firmware modes through bounded handover. Failure triggers restoration and final mode readback. On the M5 direct path, unchanged targets can renew a lease after fresh verification without another write.
 
-Idle polling runs once a second. Active leases and pending restoration use a 100 ms decision timer, with full watchdog reads paced separately. The health channel serves completed observations and marks stale ownership data invalid. See [Safety](SAFETY.md) for cooling behavior and recovery limits.
+Idle polling runs once a second. Active leases wake for their next half-second watchdog sample or expiry; pending restoration retries every 100 ms. The health channel serves completed observations and marks stale ownership data invalid. See [Safety](SAFETY.md) for cooling behavior and recovery limits.
 
 ## Profiles and state
 
@@ -45,6 +45,6 @@ The app lazily hosts editors and releases their content when windows close. Clos
 
 Sparkle reads the HTTPS GitHub appcast and verifies downloads with the embedded Ed25519 public key. System profiling is disabled. Installation waits for verified fan handback, saved configuration and removal of the old helper registration.
 
-Profiles and bounded logs live in Application Support/Fandy, readable only by the user; the helper uses macOS unified logging. Diagnostic exports contain structured status. Configuration exports also include names, schedules and application rules. Logs and readings are not uploaded automatically.
+Profiles and bounded logs live in Application Support/Fandy, readable only by the user; logs are written in 30-second batches and before sleep or quit; the helper uses macOS unified logging. Diagnostic exports contain structured status. Configuration exports also include names, schedules and application rules. Logs and readings are not uploaded automatically.
 
 Build and verification commands are in [Building locally](docs/LOCAL_CONFIGURATION.md). Live tests follow [Hardware testing](docs/HARDWARE_GATES.md).

@@ -31,6 +31,39 @@ enum LeaseContinuation {
     }
 }
 
+/// Targets the helper last accepted for one lease and UI generation.
+struct AcceptedTargets: Equatable {
+    var leaseID: UUID
+    var leaseGeneration: UInt64
+    var generation: UInt64
+    var targets: [FanTarget]
+    var required: Set<SensorRole>
+    var at: Double
+}
+
+/// Unchanged targets need no new helper transaction every tick: the helper's own watchdog keeps
+/// sampling sensors and ownership, and a renewal every few seconds keeps the ten-second lease alive.
+/// Any change, missing evidence or helper doubt sends the request immediately.
+enum TargetRenewal {
+    static let interval = 3.0
+    static func canDefer(_ targets: [FanTarget], generation: UInt64, required: Set<SensorRole>, lease: ControlLease,
+                         accepted: AcceptedTargets?, status: HelperStatus?, now: Double) -> Bool {
+        guard let accepted, lease.expiresAt == nil, accepted.leaseID == lease.id, accepted.leaseGeneration == lease.generation,
+              accepted.generation == generation, accepted.targets == targets, accepted.required == required, lease.required == required,
+              now.isFinite, now >= accepted.at, now - accepted.at < interval,
+              let status, status.version == Wire.version, status.manualQualified, !status.observationOnly, !status.automaticVerified,
+              status.fault == nil, status.recoveryBlocker == nil, status.diagnostic?.stalled != true,
+              let snapshot = status.snapshot, snapshot.sampledAt.isFinite, now >= snapshot.sampledAt, now - snapshot.sampledAt <= 1,
+              (try? snapshot.validate(now: now, required: required)) != nil,
+              snapshot.fans.count == targets.count else { return false }
+        // The helper rounds accepted targets up by less than one RPM.
+        return targets.allSatisfy { target in
+            snapshot.fans.contains { $0.id == target.fanID && $0.mode == .manual &&
+                $0.targetRPM.map { $0 >= target.rpm - 0.5 && $0 <= target.rpm + 1.5 } == true }
+        }
+    }
+}
+
 /// Overlapping lifecycle requests share one release RPC. No success is cached after completion.
 @MainActor final class RestorationFlight {
     private var pending: (id: UUID, task: Task<Void, any Error>)?

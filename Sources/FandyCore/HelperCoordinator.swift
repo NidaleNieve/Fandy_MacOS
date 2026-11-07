@@ -23,8 +23,17 @@ public final class HelperCoordinator: @unchecked Sendable {
     /// Last acquisition ID, used to avoid redundant status publication.
     public var observationID: UUID? { lastAcquisition?.id }
     public var requiresFrequentWatchdog: Bool { safety.lease != nil || safety.restoring }
-    /// Active expiry/release decisions run every 100ms; watchdog SMC acquisition is bounded to 2Hz.
+    /// A handback is still being retried.
+    public var restorationPending: Bool { safety.restoring }
+    /// Held leases sample sensors and ownership every 0.5s; restoration retries run every 100ms.
     private let watchdogObservationInterval = 0.5
+    /// Earliest time a held lease needs the watchdog: its next full sample or its expiry.
+    /// Nil while idle, suspended or restoring; those cases use fixed timer cadences.
+    public var watchdogDeadline: Double? {
+        guard !powerSuspended, writesPermitted, !safety.restoring, let lease = safety.lease else { return nil }
+        let sample = lastWatchdogObservationAt.map { $0 + watchdogObservationInterval } ?? clock()
+        return min(sample, lease.renewedAt + safety.timeout, lease.expiresAt ?? .infinity)
+    }
     public private(set) var powerSuspended = false
     private var fault: String?
     private var restoration: RestorationReport?
@@ -260,7 +269,8 @@ public final class HelperCoordinator: @unchecked Sendable {
             let now = clock()
             if let last = lastWatchdogObservationAt {
                 guard now >= last else { throw ControlError.invalidNumber }
-                if now - last < watchdogObservationInterval { return }
+                // Same comparison as watchdogDeadline, so a wake at the deadline always samples.
+                if now < last + watchdogObservationInterval { return }
             }
             lastWatchdogObservationAt = now
             try requireExclusive()

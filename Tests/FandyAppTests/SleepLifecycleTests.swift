@@ -148,3 +148,18 @@ private actor WakeDelayedClient: PrivilegedFanClient {
     #expect(model.snapshot != nil && model.hardwareError == nil)
     await model.prepareForTermination()
 }
+@MainActor @Test func batchedDiagnosticsReachDiskBeforeSleepAndQuit() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = dir.appendingPathComponent("logs/diagnostics.jsonl")
+    func records() -> Int { ((try? Data(contentsOf: log)) ?? Data()).split(separator: 10).count }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    model.select("cool-chassis"); for _ in 0..<7 { await model.tick() }
+    #expect(records() == 0)
+    await model.systemWillSleep()
+    let slept = records(); #expect(slept > 0)
+    await model.systemDidWake(); for _ in 0..<7 { await model.tick() }
+    #expect(records() == slept)
+    await model.prepareForTermination()
+    #expect(records() > slept)
+}

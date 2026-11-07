@@ -168,7 +168,8 @@ public enum HelperPollingPolicy {
         if activeLease && !recoveryActive { return false }
         return elapsed >= (recoveryActive || restorationPending ? 0.5 : 1)
     }
+    /// Maximum time between helper wakes. A lease-only timer also wakes at its watchdog deadline.
     public static func interval(activeLease: Bool, recoveryActive: Bool, restorationPending: Bool) -> Double {
-        activeLease || recoveryActive || restorationPending ? 0.1 : 1
+        recoveryActive || restorationPending ? 0.1 : activeLease ? 0.5 : 1
     }
 }

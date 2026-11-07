@@ -115,9 +115,12 @@ func actualHelperBootstrapRestoresBeforeSensorDiscovery(_ identity: DeviceIdenti
                 let coordinator = try service.requireCoordinator()
                 for _ in 0..<5 { _ = coordinator.status() }
                 _ = try coordinator.begin(LeaseRequest(generation: 1, required: SensorRole.safety), owner: UUID())
-                service.publishStatus(); #expect(service.pollingInterval == 0.1)
+                service.publishStatus(); #expect(service.pollingInterval == 0.5)
+                // Lease-only timers wake for the next due watchdog decision instead of every 100 ms.
+                let due = try #require(coordinator.watchdogDeadline), wake = try #require(service.nextWake)
+                #expect(wake <= max(due, ProcessInfo.processInfo.systemUptime) + 0.01)
                 #expect(coordinator.restore())
-                service.publishStatus(); #expect(service.pollingInterval == 1)
+                service.publishStatus(); #expect(service.pollingInterval == 1 && service.nextWake == nil)
                 packets.values.removeValue(forKey: "F0md")
                 #expect(!coordinator.restore())
                 service.publishStatus(); #expect(service.pollingInterval == 0.1)

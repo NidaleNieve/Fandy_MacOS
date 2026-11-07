@@ -94,6 +94,28 @@ import Testing
     }
 }
 
+private final class DiagnosticClock: @unchecked Sendable { var now = 100.0 }
+@Test func backgroundDiagnosticsReachDiskInBatchesAndOnFlush() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let clock = DiagnosticClock()
+    let log = try RotatingDiagnostics(directory: directory, clock: { clock.now })
+    let file = directory.appendingPathComponent("diagnostics.jsonl")
+    func profiles() throws -> [String] {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        return try Data(contentsOf: file).split(separator: 10).map { try JSONSerialization.jsonObject(with: Data($0)) as! [String: Any] }.map { $0["profile"] as! String }
+    }
+    for index in 0..<5 { log.enqueue(profile: "p\(index)", snapshot: fixture()); log.settle(); clock.now += 1 }
+    #expect(try profiles().isEmpty) // One-second records stay in memory between batches.
+    clock.now += 30; log.enqueue(profile: "p5", snapshot: fixture()); log.settle()
+    #expect(try profiles() == (0...5).map { "p\($0)" })
+    log.enqueue(profile: "p6", snapshot: fixture()); log.settle()
+    #expect(try profiles().count == 6)
+    log.flush()
+    #expect(try profiles() == (0...6).map { "p\($0)" })
+    log.flush(); #expect(try profiles().count == 7)
+}
+
 @Test func storedConfigurationAndDiagnosticsArePrivateToTheUser() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
