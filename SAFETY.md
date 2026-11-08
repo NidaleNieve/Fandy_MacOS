@@ -18,7 +18,7 @@ Apple auto at idle releases control after fifteen seconds of zero demand. Demand
 
 ## Recovery
 
-The helper authenticates requests and independently validates them. Leases expire after ten seconds without an accepted target request. The helper wakes at each lease's expiry and next half-second sample; restoration retries every 100 ms. System, quit, disconnect and system sleep cancel pending work before handback.
+The helper authenticates requests and independently validates them. Leases expire after ten seconds without an accepted target request. The helper wakes within 100 ms of each lease's expiry and next half-second sample; restoration retries every 100 ms. System, quit, disconnect and system sleep cancel pending work before handback.
 
 Restoration attempts every known fan, releases the handover flag where applicable, and reads back final ownership. It works without temperature readings and leaves targets untouched. Partial failures are reported and retried. RPM alone cannot establish ownership.
 

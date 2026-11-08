@@ -119,11 +119,12 @@ func actualHelperBootstrapRestoresBeforeSensorDiscovery(_ identity: DeviceIdenti
                 // Lease-only timers wake for the next due watchdog decision instead of every 100 ms.
                 let due = try #require(coordinator.watchdogDeadline), wake = try #require(service.nextWake)
                 #expect(wake <= max(due, ProcessInfo.processInfo.systemUptime) + 0.01)
+                #expect(service.wakeLeeway == HelperPollingPolicy.deadlineLeeway) // Coalesces like the old 100 ms grid.
                 #expect(coordinator.restore())
                 service.publishStatus(); #expect(service.pollingInterval == 1 && service.nextWake == nil)
                 packets.values.removeValue(forKey: "F0md")
                 #expect(!coordinator.restore())
-                service.publishStatus(); #expect(service.pollingInterval == 0.1)
+                service.publishStatus(); #expect(service.pollingInterval == 0.1 && service.wakeLeeway == 0)
                 done.resume()
             } catch { done.resume(throwing: error) }
         }

@@ -30,9 +30,9 @@ public final class HelperCoordinator: @unchecked Sendable {
     /// Earliest time a held lease needs the watchdog: its next full sample or its expiry.
     /// Nil while idle, suspended or restoring; those cases use fixed timer cadences.
     public var watchdogDeadline: Double? {
-        guard !powerSuspended, writesPermitted, !safety.restoring, let lease = safety.lease else { return nil }
+        guard !powerSuspended, writesPermitted, !safety.restoring, safety.lease != nil else { return nil }
         let sample = lastWatchdogObservationAt.map { $0 + watchdogObservationInterval } ?? clock()
-        return min(sample, lease.renewedAt + safety.timeout, lease.expiresAt ?? .infinity)
+        return min(sample, safety.expiryDeadline ?? .infinity)
     }
     public private(set) var powerSuspended = false
     private var fault: String?

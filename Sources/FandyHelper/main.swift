@@ -27,6 +27,7 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
     private(set) var pollingInterval: Double?
     /// Uptime of the next lease watchdog wake; nil while the timer repeats at a fixed cadence.
     private(set) var nextWake: Double?
+    private(set) var wakeLeeway = 0.0
     private let controllerPresence: ControllerPresenceObservation
     var power: PowerNotifications?
     private let hardwareFactory: (HardwareOperationFence) throws -> AppleFanHardware
@@ -86,6 +87,8 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
         do {
             let hardware = try hardwareFactory(cancellation)
             self.hardware = hardware
+            // Bounded, read-only and fixed for this hardware instance (empty on fanless Macs).
+            diagnostic.fans = hardware.metadataReport()
             if hardware.device.fanInterface == nil, let failure = hardware.device.failure, failure.kind == .smc { throw failure }
             publishBootstrap(phase: "fan_discovery")
             let events = Logger(subsystem: FandyIdentity.logSubsystem, category: "safety")
@@ -170,8 +173,6 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
     }
     func publishStatus() {
         let now = ProcessInfo.processInfo.systemUptime
-        // Fan metadata is bounded and is collected once per bootstrap, never at XPC ingress.
-        if diagnostic.fans.isEmpty { diagnostic.fans = hardware?.metadataReport() ?? [] }
         diagnostic.resources = try? ProcessResourceSample.capture()
         diagnostic.work = BackgroundWorkMetrics.shared.snapshot()
         statusCache.publish(status(), at: now); lastPublication = now
@@ -183,18 +184,18 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
         let interval = HelperPollingPolicy.interval(activeLease: coordinator?.leaseOwner != nil,
             recoveryActive: recoveryActive, restorationPending: coordinator?.restorationPending == true)
         if !recoveryActive, let due = coordinator?.watchdogDeadline {
-            // Wake exactly for the next sample or expiry; the repeating interval is only a fallback.
+            // Wake for the next sample or expiry; the repeating interval is only a fallback.
             let now = ProcessInfo.processInfo.systemUptime
             let delay = due.isFinite ? min(interval, max(0, due - now)) : 0
-            pollingInterval = interval; nextWake = now + delay
-            timer.schedule(deadline: .now() + delay, repeating: interval, leeway: .nanoseconds(0))
+            pollingInterval = interval; nextWake = now + delay; wakeLeeway = HelperPollingPolicy.deadlineLeeway
+            timer.schedule(deadline: .now() + delay, repeating: interval, leeway: .milliseconds(Int(wakeLeeway * 1000)))
             return
         }
         nextWake = nil
-        guard force || pollingInterval != interval else { return }
-        pollingInterval = interval
-        timer.schedule(deadline: .now() + interval, repeating: interval,
-            leeway: .milliseconds(interval < 1 ? 0 : 100))
+        let leeway = interval < 1 ? 0.0 : 0.1
+        guard force || pollingInterval != interval || wakeLeeway != leeway else { return }
+        pollingInterval = interval; wakeLeeway = leeway
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(Int(wakeLeeway * 1000)))
     }
     func requireCoordinator() throws -> HelperCoordinator {
         guard !powerSuspended, let coordinator, bootstrap.stage == .ready else { throw ControlError.helperUnavailable }; return coordinator
@@ -215,7 +216,7 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
                 activeLease: coordinator?.leaseOwner != nil,
                 newObservation: coordinator?.observationID != previousObservation,
                 recoveryActive: recovery?.requiresFrequentWatchdog == true,
-                restorationPending: coordinator?.requiresFrequentWatchdog == true && coordinator?.leaseOwner == nil) {
+                restorationPending: coordinator?.restorationPending == true) {
                 publishStatus()
             }
             schedulePolling()

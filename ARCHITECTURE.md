@@ -29,7 +29,7 @@ Temperature profiles need five healthy acquisitions before activation. Max needs
 
 Each fan is admitted, acknowledged and targeted before the next fan. Reference adapters handle protected firmware modes through bounded handover. Failure triggers restoration and final mode readback. On the M5 direct path, unchanged targets can renew a lease after fresh verification without another write.
 
-Idle polling runs once a second. Active leases wake for their next half-second watchdog sample or expiry; pending restoration retries every 100 ms. The health channel serves completed observations and marks stale ownership data invalid. See [Safety](SAFETY.md) for cooling behavior and recovery limits.
+Idle polling runs once a second. Active leases wake within 100 ms of their next half-second watchdog sample or expiry; pending restoration retries every 100 ms. The health channel serves completed observations and marks stale ownership data invalid. See [Safety](SAFETY.md) for cooling behavior and recovery limits.
 
 ## Profiles and state
 

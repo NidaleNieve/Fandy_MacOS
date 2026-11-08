@@ -311,7 +311,9 @@ import ServiceManagement
         guard force || (rules.activationDefaults.values.contains { $0.kind == .application || $0.launchWhenOpened } && clock() - applicationCatalogRefreshedAt >= 1) else { return }
         let needsProcesses = rules.activationDefaults.values.contains { $0.applications.contains { $0.kind == .process } } || watchedApplications.contains { $0.kind == .process }
         let running = autoreleasepool {
-            (applicationCatalog?() ?? ProcessCatalog.list(includeHelpers: needsProcesses, includeIcons: false)).filter { ProcessCatalog.isRunning(pid: $0.pid, launched: $0.launched) }
+            // The native scan already checked each start time; only injected catalogs need it again.
+            applicationCatalog.map { $0().filter { ProcessCatalog.isRunning(pid: $0.pid, launched: $0.launched) } }
+                ?? ProcessCatalog.list(includeHelpers: needsProcesses, includeIcons: false, sorted: false)
         }
         let instances = Set(running.map { "\($0.pid):\($0.launched.timeIntervalSince1970)" })
         if let previous = observedApplicationInstances {

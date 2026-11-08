@@ -88,6 +88,38 @@ import Testing
     #expect(io.fans.allSatisfy { $0.mode == .manual })
 }
 
+@Test func coalescedDeadlineWakesKeepTheOldHundredMillisecondSafetyBounds() throws {
+    let io = FanSpy(); let (c, lease, owner) = try leasedCoordinator(io)
+    let issued = try #require(c.status().snapshot)
+    try c.apply(TargetRequest(leaseID: lease.id, generation: 1, snapshotID: issued.id, targets: [FanTarget(0, 3000), FanTarget(1, 3000)]), owner: owner)
+    // Worst case: every wake arrives the full coalescing slack after its deadline.
+    let slack = HelperPollingPolicy.deadlineLeeway
+    var sampleTimes: [Double] = [], nextRenewal = io.now + 3.3, renewed = io.now
+    let end = io.now + 60
+    while io.now < end {
+        let wake = min(c.watchdogDeadline ?? io.now + 0.5, io.now + 0.5) + slack
+        if nextRenewal <= wake {
+            io.now = nextRenewal; nextRenewal += 3.3; renewed = io.now
+            let reads = io.snapshotReads
+            let shown = try #require(c.status(reuseObservation: true).snapshot)
+            try c.apply(TargetRequest(leaseID: lease.id, generation: 1, snapshotID: shown.id, targets: [FanTarget(0, 3000), FanTarget(1, 3000)]), owner: owner)
+            if io.snapshotReads > reads { sampleTimes.append(io.now) }
+        } else {
+            io.now = wake; let reads = io.snapshotReads; c.watchdog()
+            if io.snapshotReads > reads { sampleTimes.append(io.now) }
+        }
+    }
+    // The fixed 100 ms grid sampled 0.5-0.6 s apart: about 100-120 samples a minute.
+    let gaps = zip(sampleTimes.dropFirst(), sampleTimes).map { $0 - $1 }
+    #expect(slack > 0 && slack <= 0.1)
+    #expect(gaps.allSatisfy { $0 <= 0.6 + 1e-9 } && (100...120).contains(sampleTimes.count), "count \(sampleTimes.count) max \(gaps.max() ?? 0)")
+    // Without renewal, expiry is still noticed within the old 100 ms grid.
+    while io.fans.contains(where: { $0.mode == .manual }) {
+        io.now = (c.watchdogDeadline ?? io.now) + slack; c.watchdog()
+    }
+    #expect(io.now <= renewed + 10 + 0.1 + 1e-9)
+}
+
 @Test func reusedPresentationNeverReplacesFreshCommandSensorValidation() throws {
     let io = FanSpy(); let (c, lease, owner) = try leasedCoordinator(io)
     let first = try #require(c.status().snapshot)

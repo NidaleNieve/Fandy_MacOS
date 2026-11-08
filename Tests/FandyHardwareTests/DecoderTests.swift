@@ -179,3 +179,11 @@ private func temperatureSample(_ key: String, _ value: Float, at time: Double = 
     #expect(!SensorRegistry.capabilities.verifiedRoles.contains(.cpuPeak))
     #expect(!SensorRegistry.capabilities.canQualifyCurves)
 }
+
+@Test func namedHIDTemperatureReadsReturnOnlyRequestedServices() {
+    #expect(HIDTemperatureReader.read(names: []).isEmpty)
+    #expect(HIDTemperatureReader.read(names: ["fandy.absent." + UUID().uuidString]).isEmpty)
+    // Hosts without HID temperature services (CI virtual machines) still exercise the empty paths above.
+    let wanted = Set(HIDTemperatureReader.read().prefix(2).map(\.name))
+    #expect(Set(HIDTemperatureReader.read(names: wanted).map(\.name)) == wanted)
+}

@@ -58,7 +58,12 @@ public struct HelperSafety: Sendable {
         current.renewedAt = now; lease = current
         return safe
     }
-    public func expired(at now: Double) -> Bool { lease.map { !now.isFinite || now < $0.renewedAt || now - $0.renewedAt >= timeout || ($0.expiresAt.map { now >= $0 || !$0.isFinite } ?? false) } ?? false }
+    /// When the held lease lapses: heartbeat timeout or a trial's fixed expiry, whichever is first.
+    public var expiryDeadline: Double? { lease.map { min($0.renewedAt + timeout, $0.expiresAt ?? .infinity) } }
+    public func expired(at now: Double) -> Bool {
+        guard let lease, let deadline = expiryDeadline else { return false }
+        return !now.isFinite || now < lease.renewedAt || now >= deadline || lease.expiresAt?.isFinite == false
+    }
     /// Recheck after returning from any potentially blocking hardware adapter.
     public func requireLiveLease(at now: Double) throws {
         guard lease != nil, !restoring, !expired(at: now) else { throw ControlError.staleSession }
@@ -172,4 +177,6 @@ public enum HelperPollingPolicy {
     public static func interval(activeLease: Bool, recoveryActive: Bool, restorationPending: Bool) -> Double {
         recoveryActive || restorationPending ? 0.1 : activeLease ? 0.5 : 1
     }
+    /// Lease deadline wakes may coalesce this late, matching the old 100 ms grid's bounds.
+    public static let deadlineLeeway = 0.1
 }

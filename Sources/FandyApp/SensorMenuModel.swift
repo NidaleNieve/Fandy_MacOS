@@ -14,21 +14,24 @@ struct MenuSensor: Identifiable, Sendable {
 
 actor DisplaySensorReader {
     private var reader: SMCReader?
+    private let hidRead: @Sendable (Set<String>?) -> [HIDTemperature]
+    /// `nil` reads every HID temperature service (discovery); a set reads only those services.
+    init(hid: @escaping @Sendable (Set<String>?) -> [HIDTemperature] = { HIDTemperatureReader.read(names: $0) }) { hidRead = hid }
     func discover() throws -> (smc: [DiscoveredSensor], hid: [HIDTemperature]) {
         if reader == nil { reader = try SMCReader() }
         let smc = try reader!.enumerate(prefix: "T").filter { ["flt ", "sp78", "ioft"].contains($0.type) && $0.value.map { $0 > 0 && $0 < 150 } == true }
-        return (smc, HIDTemperatureReader.read())
+        return (smc, hidRead(nil))
     }
     func values(_ keys: [String]) -> [String: Double] {
-        guard let reader else { return [:] }
         var result: [String: Double] = [:]
-        let hid = keys.contains { $0.hasPrefix("HID:") } ? HIDTemperatureReader.read() : []
-        for key in Set(keys) {
-            if key.hasPrefix("HID:") {
-                let readings = hid.filter { $0.name == String(key.dropFirst(4)) }
-                if readings.count == 1 { result[key] = readings[0].celsius }
-                continue
-            }
+        let unique = Set(keys), hidKeys = unique.filter { $0.hasPrefix("HID:") }
+        if !hidKeys.isEmpty {
+            // Duplicate service names stay ambiguous and unavailable.
+            let readings = Dictionary(grouping: hidRead(Set(hidKeys.map { String($0.dropFirst(4)) })), by: \.name)
+            for key in hidKeys { if let only = readings[String(key.dropFirst(4))], only.count == 1 { result[key] = only[0].celsius } }
+        }
+        guard let reader else { return result }
+        for key in unique.subtracting(hidKeys) {
             if let sample = try? reader.read(key), let value = sample.value, value > 0, value < 150 { result[key] = value }
         }
         return result
@@ -109,11 +112,6 @@ actor DisplaySensorReader {
     }
     func title(for id: String) -> String { choices.first { $0.id == id }?.name ?? id }
     func valueText(for id: String) -> String { Date().timeIntervalSince(publishedAt) <= 3 ? (displayed[id] ?? "Unavailable") : "Unavailable" }
-    var compactText: String { choices.compactMap { choice in displayed[choice.id].map { text in
-        let short = choice.role.map { role in role == .cpuAverage ? "CPU" : role == .gpuAverage ? "GPU" : choice.name } ?? choice.name.components(separatedBy: " · ").first!
-        let fresh = Date().timeIntervalSince(publishedAt) <= 3 ? text : "Unavailable"
-        return "\(short) \(fresh.replacingOccurrences(of: " · estimate", with: " ≈").replacingOccurrences(of: " · candidate", with: " ?"))"
-    } }.joined(separator: "  ") }
 }
 
 @MainActor enum SensorMenuDiagnostics {

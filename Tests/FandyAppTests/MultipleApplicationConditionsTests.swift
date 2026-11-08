@@ -101,8 +101,7 @@ import Testing
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let name = "fandy-condition-" + UUID().uuidString
-    let executable = directory.appendingPathComponent(name)
-    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+    let executable = try runnableCopy(named: name, in: directory)
     let f = try ApplicationGroupFixture(executable: executable); defer { f.close() }
     let model = AppModel(storeURL: f.directory.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
     let data = try JSONSerialization.data(withJSONObject: ["kind": "application", "launchWhenOpened": true, "applications": [["id": name, "name": "Helper", "kind": "process"]]])
