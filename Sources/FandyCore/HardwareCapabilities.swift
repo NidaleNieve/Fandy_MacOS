@@ -110,11 +110,13 @@ public struct ProfileEligibility: Sendable {
     public let allowed: Bool
     public let reason: String?
     public static func evaluate(_ profile: Profile, capabilities: HardwareCapabilities, helper: HelperHealth,
-                                snapshot: HardwareSnapshot?, now: Double) -> Self {
+                                snapshot: HardwareSnapshot?, now: Double, helperBlocker: String? = nil) -> Self {
         do {
             try profile.validate()
             guard capabilities.permits(profile) else { return Self(allowed: false, reason: capabilities.reasonUnavailable(profile)) }
-            guard helper == .controlReady else { throw ControlError.helperUnavailable }
+            guard helper == .controlReady else {
+                return Self(allowed: false, reason: helperBlocker ?? ControlError.helperUnavailable.localizedDescription)
+            }
             guard let snapshot else { throw ControlError.invalidSnapshot }
             try snapshot.validate(now: now, required: profile.requiredSensors(chipPolicy: capabilities.chipPolicy))
             return Self(allowed: true, reason: nil)

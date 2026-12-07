@@ -76,7 +76,9 @@ public enum DeviceRegistry {
         switch identity.family {
         case .m1: (ReferenceSensorKeys.m1Efficiency, ReferenceSensorKeys.m1Performance, ReferenceSensorKeys.m1Gpu)
         case .m2: (ReferenceSensorKeys.m2Efficiency, ReferenceSensorKeys.m2Performance, ReferenceSensorKeys.m2Gpu)
-        case .m3: (ReferenceSensorKeys.m3Efficiency, ReferenceSensorKeys.m3Performance, ReferenceSensorKeys.m3Gpu)
+        case .m3: (ReferenceSensorKeys.m3Efficiency,
+                   identity.chip == "Apple M3 Pro" ? ReferenceSensorKeys.m3ProPerformance : ReferenceSensorKeys.m3Performance,
+                   identity.chip == "Apple M3 Pro" ? ReferenceSensorKeys.m3ProGpu : ReferenceSensorKeys.m3Gpu)
         case .m4: (ReferenceSensorKeys.m4Efficiency, ReferenceSensorKeys.m4Performance,
                    (identity.chip == "Apple M4" ? ReferenceSensorKeys.m4BaseGPU : ReferenceSensorKeys.m4ProMaxGPU) + ReferenceSensorKeys.m4Gpu)
         case .m5: (ReferenceSensorKeys.m5SuperCores, ReferenceSensorKeys.m5Performance, ReferenceSensorKeys.m5Gpu)
@@ -194,8 +196,13 @@ public enum DeviceRegistry {
         let supportedComfort: Set<SensorRole> = [.trackpad,.actuator,.airflowLeft,.airflowTop,.airflowRight,.wireless]
         let evidence = mappings.map { mapping in
             let eligible = identity.supportedNotebook && ((SensorRole.safety.contains(mapping.role) || [.cpuAverage,.gpuAverage].contains(mapping.role)) ? chipSupported : supportedComfort.contains(mapping.role))
+            let m3ProChipGroup = identity.chip == "Apple M3 Pro" &&
+                [.cpuAverage, .cpuPeak, .gpuAverage, .gpuPeak].contains(mapping.role)
+            let source = m3ProChipGroup
+                ? "Stats " + statsRevision + "; iSMC M3 Pro captures (28a7cf18a32911de041bd14f97f0734417fa22eb); typed startup observations"
+                : "Stats " + statsRevision + "; historical VirtualSMC names; iSMC ambient-top descriptor fact; typed startup observations"
             return SensorEvidence(role: mapping.role, keys: mapping.keys, state: eligible ? .referenceSupported : .pending,
-                source: "Stats " + statsRevision + "; historical VirtualSMC names; iSMC ambient-top descriptor fact; typed startup observations",
+                source: source,
                 limitation: "Reference-supported sensor membership; physical core and surface identities are not certified.",
                 displayName: mapping.role == .airflowTop ? "Top proximity" : nil)
         }

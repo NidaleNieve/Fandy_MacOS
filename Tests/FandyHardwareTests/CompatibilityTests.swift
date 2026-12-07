@@ -119,6 +119,38 @@ func referenceFamiliesSelectTheirOwnCompleteGroups(_ item: (String, String)) thr
     #expect(!DeviceIdentity(model: "Mac16,10", chip: "Apple M4", appleSilicon: true).supportedNotebook)
     #expect(!DeviceIdentity(model: "Mac17,9", chip: "Apple M50 Pro", appleSilicon: true).supportedNotebook)
 }
+@Test(arguments: ["Mac15,6", "Mac15,7"])
+func m3ProUsesMeasuredChipSensorFamilies(_ model: String) throws {
+    let fixture = CompatibilitySMC(model: model, chip: "Apple M3 Pro")
+    fixture.values = fixture.values.filter { !$0.key.hasPrefix("T") }
+    // Synthetic temperatures using key names observed in iSMC's M3 Pro captures.
+    for key in ["Te05", "Te0P", "Te0S", "Tg05", "Ts0P", "Ts1P", "TaLP", "TaTP", "TaRF"] {
+        fixture.put(key, 40, "flt ")
+    }
+    fixture.put("Tp0b", 68, "flt ")
+    fixture.put("Tp1J", 72, "flt ")
+    fixture.put("Tg0v", 61, "flt ")
+    for key in ["Tf04", "Tf14", "Tf24"] { fixture.put(key, 95, "flt ") }
+
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: fixture.read)
+    let capabilities = try DeviceRegistry.validate(report: DeviceRegistry.report(device: device),
+        capabilities: device.capabilities, identity: fixture.identity)
+    #expect(capabilities.permits(BuiltInProfiles.gaming))
+    #expect(capabilities.permits(BuiltInProfiles.coolChassis))
+    #expect(!device.acquisitionKeys.contains { $0.hasPrefix("Tf") })
+    for (role, expected) in [(SensorRole.cpuPeak, 72.0), (.gpuPeak, 61.0)] {
+        let mapping = try #require(device.mappings.first { $0.role == role })
+        let reading = mapping.reading(sequence: 1, qualified: capabilities.verifiedRoles.contains(role),
+            now: fixture.now, read: fixture.read)
+        #expect(try reading.value(now: fixture.now) == expected)
+    }
+
+    fixture.failRead = "Tp1J"
+    let invalid = DeviceRegistry.resolve(identity: fixture.identity, read: fixture.read)
+    #expect(!invalid.capabilities.permits(BuiltInProfiles.gaming))
+    #expect(invalid.capabilities.permits(BuiltInProfiles.maximum))
+    #expect(fixture.writes.isEmpty)
+}
 @Test func variantAbsentKeysAreResolvedOnceButAcquisitionNeverDropsMembers() throws {
     let fixture = CompatibilitySMC(); let absent = DeviceRegistry.candidates(for: fixture.identity).performance.last!
     fixture.values.removeValue(forKey: absent)
