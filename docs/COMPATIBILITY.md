@@ -20,7 +20,7 @@ Model ID, Apple Silicon capability and chip generation must agree. The helper ch
 
 Max needs valid fan metadata. Temperature profiles also need complete, fresh sensor groups. Membership is fixed at startup; a missing selected member invalidates the group. System restoration works independently of temperature reads.
 
-Mac17,9 uses a fixed 105-key chip envelope. Other notebooks use generation-specific CPU/GPU groups from [Stats](https://github.com/exelban/stats/blob/9ceb6e3b20001c4102f473c5dc3e96b388a77da9/Modules/Sensors/values.swift). Disabling a chip curve does not remove required chip checks.
+Mac17,9 uses a fixed 105-key chip envelope. Other notebooks use CPU/GPU groups from [Stats](https://github.com/exelban/stats/blob/9ceb6e3b20001c4102f473c5dc3e96b388a77da9/Modules/Sensors/values.swift), with performance CPU and GPU groups on M3 Pro based on [iSMC's M3 Pro captures](https://github.com/dkorunic/iSMC/blob/28a7cf18a32911de041bd14f97f0734417fa22eb/src/temp.txt). Disabling a chip curve does not remove required chip checks.
 
 CPU/GPU averages describe sensor groups rather than certified core membership. Trackpad and actuator have separate temperature scales. Airflow combines Left, Right and **Top proximity**, an ambient proxy. Charger and power-supply candidates are informational.
 

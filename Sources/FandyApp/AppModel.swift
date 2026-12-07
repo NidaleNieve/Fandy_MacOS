@@ -57,6 +57,8 @@ import ServiceManagement
     private(set) var simulation = false
     private var requestedSimulation: Bool
     private(set) var helperHealth: HelperHealth = .unavailable
+    private var controlBlocker: FanControlBlocker?
+    var observedControlBlocker: FanControlBlocker? { helperHealth == .monitoring && !simulation ? controlBlocker : nil }
     private(set) var capabilities: HardwareCapabilities
     let deviceIdentity: DeviceIdentity
     private let usesRuntimeCapabilities: Bool
@@ -155,7 +157,8 @@ import ServiceManagement
         return profiles.indices.contains(next) && !profiles[next].bundled
     }
     func eligibility(_ profile: Profile) -> ProfileEligibility {
-        ProfileEligibility.evaluate(profile, capabilities: capabilities, helper: helperHealth, snapshot: snapshot, now: clock())
+        ProfileEligibility.evaluate(profile, capabilities: capabilities, helper: helperHealth, snapshot: snapshot,
+            now: clock(), helperBlocker: observedControlBlocker?.message)
     }
     func canActivate(_ profile: Profile) -> Bool {
         if preparingUpdate || refreshingHelper || (powerLifecycle != .awake && profile.kind != .system) { return false }
@@ -384,7 +387,9 @@ import ServiceManagement
                     guard let received = status.snapshot else { throw ControlError.helperUnavailable }
                     reading = received
                     observedBlocker = status.recoveryBlocker
-                    helperHealth = status.manualQualified && !status.observationOnly && capabilities.canControl && status.fault == nil && observedBlocker == nil ? .controlReady : .monitoring
+                    controlBlocker = FanControlBlocker.evaluate(status: status, reading: reading,
+                        canControl: capabilities.canControl, idle: machine.selected.kind == .system)
+                    helperHealth = controlBlocker == nil ? .controlReady : .monitoring
                 } else {
                     if hardware == nil { hardware = try await Task.detached { try AppleSiliconSensorProvider() }.value }
                     guard let provider = hardware else { throw ControlError.invalidSnapshot }
@@ -398,6 +403,7 @@ import ServiceManagement
                 snapshot = reading
                 if capabilities.canRestore && !reading.fans.isEmpty {
                     if machine.selected.kind != .system {
+                        if let blocker = observedControlBlocker { throw blocker }
                         guard capabilities.canControl, helperHealth == .controlReady else { throw ControlError.helperUnavailable }
                         try freshness.check(reading, required: machine.selected.requiredSensors(chipPolicy: machine.chipPolicy), now: clock())
                     }

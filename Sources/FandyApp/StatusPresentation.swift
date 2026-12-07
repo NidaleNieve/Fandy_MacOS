@@ -1,6 +1,41 @@
 import Foundation
 import FandyCore
 
+struct FanControlBlocker: LocalizedError {
+    enum Code: String {
+        case exclusiveControlUnavailable, monitoringOnly, fanTelemetryUnavailable
+        case firmwareHandoverActive, manualFanMode, automaticOwnershipUnverified, helperFault
+    }
+
+    let code: Code
+    let message: String
+    var errorDescription: String? { message }
+
+    static func evaluate(status: HelperStatus, reading: HardwareSnapshot, canControl: Bool, idle: Bool) -> Self? {
+        if let message = status.recoveryBlocker {
+            return Self(code: .exclusiveControlUnavailable, message: message)
+        }
+        guard canControl, status.manualQualified, !status.observationOnly else {
+            return Self(code: .monitoringOnly, message: "The fan helper is running in monitoring mode.")
+        }
+        guard !reading.fans.isEmpty else {
+            return Self(code: .fanTelemetryUnavailable, message: "Fan readings are unavailable. Temperature monitoring remains available.")
+        }
+        if idle && !reading.appleOwnershipObserved {
+            if reading.fanHandoverActive == true {
+                return Self(code: .firmwareHandoverActive,
+                    message: "A firmware fan handover is active. Return the fans to macOS control first.")
+            }
+            if reading.fans.contains(where: { $0.mode == .manual }) {
+                return Self(code: .manualFanMode,
+                    message: "A fan is in manual mode. Return the fans to macOS control first.")
+            }
+            return Self(code: .automaticOwnershipUnverified, message: ControlError.restorationUnverified.localizedDescription)
+        }
+        return status.fault.map { Self(code: .helperFault, message: $0) }
+    }
+}
+
 enum StatusPresentation {
     /// Actual RPM on the same minimum-to-maximum scale as curves and floors.
     static func observedFanPercent(_ fans: [Fan]) -> Double {
@@ -53,6 +88,7 @@ extension AppModel {
         }
         if !simulation {
             if let hardwareError { return hardwareError }
+            if capabilities.canControl, let blocker = observedControlBlocker { return blocker.message }
             if capabilities.canRestore && (machine.selected.kind != .system || machine.state != .system) { return controlStatus }
             switch ownership {
             case .appleObserved: return "Monitoring · Apple automatic observed"
