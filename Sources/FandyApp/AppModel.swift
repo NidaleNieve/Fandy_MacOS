@@ -200,10 +200,31 @@ import ServiceManagement
         }
     }
     private func pollUntilCancelled() async {
+        var nextMenuRefresh = ContinuousClock.now
         while !Task.isCancelled && !quitting {
-            await tick()
-            do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            let started = ContinuousClock.now
+            let previous = machine.percent
+            // Menu choices can trigger separate SMC and HID reads. Keep those at 1 Hz.
+            let refreshMenu = started >= nextMenuRefresh
+            if refreshMenu { nextMenuRefresh = started.advanced(by: .seconds(1)) }
+            await tick(refreshMenu: refreshMenu)
+            let delay: Duration
+            if needsFasterPolling(previous: previous) {
+                // Include status and target latency, but never burst to catch up after a slow transaction.
+                delay = max(.milliseconds(250), .milliseconds(500) - started.duration(to: .now))
+            } else {
+                delay = .seconds(1)
+            }
+            do { try await Task.sleep(for: delay) } catch { break }
         }
+    }
+    private func needsFasterPolling(previous: Double) -> Bool {
+        guard !simulation, helperHealth == .controlReady, machine.selected.kind == .custom,
+              !machine.automaticAtIdle else { return false }
+        if machine.state == .initializingCustom { return true }
+        guard machine.state == .customActive, let demand = machine.lastDemand else { return false }
+        // Catch the start of a smoothed rise, then follow actual changes through the ramp.
+        return demand.profilePercent > machine.percent + 1 || abs(previous - machine.percent) >= 0.5
     }
     /// Temporary speed uses the normal controller but is never saved as a profile.
     var isCustomFanSpeedActive: Bool {
@@ -327,7 +348,7 @@ import ServiceManagement
         }
         applicationCatalogRefreshedAt = clock()
     }
-    func tick() async {
+    func tick(refreshMenu: Bool = true) async {
         guard !busy, !quitting, !preparingUpdate, !refreshingHelper, powerLifecycle == .awake || powerLifecycle == .resuming else { return }
         refreshHelperSetup(); refreshApplicationAvailability(); if powerLifecycle == .awake { expireActivation(); expireScheduledOccurrence() }; let token = lifecycleToken; busy = true; defer { busy = false }
         var restorationReport: RestorationReport?
@@ -409,7 +430,7 @@ import ServiceManagement
             }
             tickCount += 1
             if powerLifecycle == .awake { evaluateApplicationLaunches(); evaluateSchedule() }
-            sensorMenu.scheduleRefresh(selected: automation.preferences.menuSensors, simulation: simulation, snapshot: snapshot)
+            if refreshMenu { sensorMenu.scheduleRefresh(selected: automation.preferences.menuSensors, simulation: simulation, snapshot: snapshot) }
             if let snapshot, machine.selected.kind != .system || tickCount % 5 == 0 { diagnostics?.enqueue(profile:machine.selected.name,snapshot:snapshot,control:ControlDiagnostic(machine: machine, snapshot: snapshot), profileID: machine.selected.id) }
         } catch {
             guard token == lifecycleToken, !quitting else { return }

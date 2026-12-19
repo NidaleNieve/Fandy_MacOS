@@ -18,8 +18,7 @@ public struct ControlMachine: Sendable {
     public private(set) var lastDemand: Demand?
     public private(set) var guardReading: ChipGuardReading?
     public private(set) var transitionReason = "System"
-    private var healthyCount = 0
-    private var lastHealthySample: UUID?
+    private var startupSnapshots = Set<UUID>()
     private var zeroSince: Double?
     private var demandSince: Double?
     private var restorationIsFault = false
@@ -47,9 +46,11 @@ public struct ControlMachine: Sendable {
         generation += 1
         let wasSameCustom = selected.id == profile.id && state == .customActive
         selected = profile; fault = nil; restorationIsFault = false
-        zeroSince = nil; demandSince = nil; automaticAtIdle = false
+        zeroSince = nil; demandSince = nil
+        // Editing a released profile must not reacquire the fans at zero demand.
+        automaticAtIdle = wasSameCustom && automaticAtIdle && profile.automaticAtIdle && profile.floor == 0
         if profile.kind == .system { state = .restoringSystem; return .restore(generation: generation) }
-        if !wasSameCustom { healthyCount = 0; lastHealthySample = nil; governor.reset(percent); ordinaryAverage.reset(); seedFromObservation = true; state = .initializingCustom }
+        if !wasSameCustom { startupSnapshots.removeAll(); governor.reset(percent); ordinaryAverage.reset(); seedFromObservation = true; state = .initializingCustom }
         percent = min(percent, profile.maximumConfiguredDemand)
         governor.constrain(to: profile.maximumConfiguredDemand)
         transitionReason = "Profile selected"
@@ -58,7 +59,7 @@ public struct ControlMachine: Sendable {
     public mutating func fail(_ error: Error) -> ControlEffect {
         generation &+= 1
         fault = error.localizedDescription; selected = BuiltInProfiles.system; state = .restoringSystem
-        restorationIsFault = true; automaticAtIdle = false; healthyCount = 0; lastHealthySample = nil
+        restorationIsFault = true; automaticAtIdle = false; startupSnapshots.removeAll()
         ordinaryAverage.reset(); seedFromObservation = true; guardReading = nil
         transitionReason = "Failure: " + error.localizedDescription
         return .restore(generation: generation)
@@ -82,8 +83,11 @@ public struct ControlMachine: Sendable {
             guardReading = nil
             let ceiling = selected.maximumConfiguredDemand
             let effective = ordinary
-            if snapshot.id != lastHealthySample { healthyCount += 1; lastHealthySample = snapshot.id }
-            if state == .initializingCustom && healthyCount < (selected.kind == .maximum ? 1 : 5) { return .none }
+            if state == .initializingCustom && selected.kind == .custom && startupSnapshots.count < 5 {
+                // The helper publishes cached observations independently of app polls.
+                startupSnapshots.insert(snapshot.id)
+                guard startupSnapshots.count == 5 else { return .none }
+            }
             if state == .initializingCustom && selected.automaticAtIdle && effective == 0 {
                 transitionReason = "Automatic at idle"
                 automaticAtIdle = true; state = .restoringSystem; return .restore(generation: generation)
