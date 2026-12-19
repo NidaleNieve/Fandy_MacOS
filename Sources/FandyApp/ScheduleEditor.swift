@@ -3,6 +3,20 @@ import AppKit
 import FandyCore
 
 struct ScheduleEditor: View {
+    static func parseEntry(_ text: String, use24HourTime: Bool, endOfDay: Bool = false) throws -> Int {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if use24HourTime { return try ScheduleEngine.parseTime(input, allowEndOfDay: endOfDay) }
+        if let value = try? ScheduleEngine.parseTime(input, allowEndOfDay: endOfDay) { return value }
+        let suffix = input.suffix(2).uppercased()
+        let fields = input.dropLast(2).trimmingCharacters(in: .whitespaces).split(separator: ":", omittingEmptySubsequences: false)
+        guard suffix == "AM" || suffix == "PM", fields.count == 2,
+              (1...2).contains(fields[0].count), fields[1].count == 2,
+              fields.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let hour = Int(fields[0]), (1...12).contains(hour),
+              let minutes = Int(fields[1]), minutes < 60 else { throw ScheduleError("Invalid time.") }
+        let value = (hour % 12 + (suffix == "PM" ? 12 : 0)) * 60 + minutes
+        return endOfDay && value == 0 ? 1440 : value
+    }
     static func displayTime(_ minute: Int, use24HourTime: Bool) -> String {
         guard !use24HourTime else { return ScheduleEngine.time(minute) }
         let hour = minute / 60 % 24
@@ -12,8 +26,16 @@ struct ScheduleEditor: View {
     @Bindable var model: AppModel
     let profile: Profile
     @State private var day = 1
-    @State private var start = "08:30"
-    @State private var end = "16:30"
+    @State private var start: String
+    @State private var end: String
+    private var use24: Bool { model.automation.preferences.use24HourTime }
+    init(model: AppModel, profile: Profile) {
+        self.model = model
+        self.profile = profile
+        let use24 = model.automation.preferences.use24HourTime
+        _start = State(initialValue: Self.displayTime(510, use24HourTime: use24))
+        _end = State(initialValue: Self.displayTime(990, use24HourTime: use24))
+    }
     @State private var importing = false
     @State private var showingSchedule = false
     @State private var editing: WeeklyPeriod?
@@ -31,9 +53,9 @@ struct ScheduleEditor: View {
                 Divider()
                 HStack {
                     Picker("Day", selection: $day) { ForEach(1...7, id: \.self) { Text(ScheduleTextImport.days[$0 - 1]).tag($0) } }.labelsHidden().frame(width: 130)
-                    TextField("Start HH:mm", text: $start).frame(width: 70)
+                    TextField("Start", text: $start).frame(width: use24 ? 70 : 90)
                     Text("–")
-                    TextField("End HH:mm", text: $end).frame(width: 70)
+                    TextField("End", text: $end).frame(width: use24 ? 70 : 90)
                     Spacer()
                     Button("Add") { add() }
                 }
@@ -43,7 +65,7 @@ struct ScheduleEditor: View {
                         Text(ScheduleTextImport.days[weekday - 1]).font(.subheadline).bold()
                         ForEach(rows, id: \.id) { row in
                             HStack {
-                                Toggle("\(Self.displayTime(row.start, use24HourTime: model.automation.preferences.use24HourTime))–\(Self.displayTime(row.end, use24HourTime: model.automation.preferences.use24HourTime))\(row.spill ? " · from previous day" : "")", isOn: Binding(get: { row.period.enabled }, set: { value in
+                                Toggle("\(Self.displayTime(row.start, use24HourTime: use24))–\(Self.displayTime(row.end, use24HourTime: use24))\(row.spill ? " · from previous day" : "")", isOn: Binding(get: { row.period.enabled }, set: { value in
                                     var incoming = row.period; incoming.enabled = value
                                     if value { model.reviewPeriods([incoming]) }
                                     else { var config = model.automation; if let index = config.periods.firstIndex(where: { $0.id == incoming.id }) { config.periods[index] = incoming }; model.setAutomation(config) }
@@ -61,6 +83,10 @@ struct ScheduleEditor: View {
                 }
             }
         }.accessibilityIdentifier("profile.schedule")
+        .onChange(of: use24) { old, new in
+            if let value = try? Self.parseEntry(start, use24HourTime: old) { start = Self.displayTime(value, use24HourTime: new) }
+            if let value = try? Self.parseEntry(end, use24HourTime: old, endOfDay: true) { end = Self.displayTime(value, use24HourTime: new) }
+        }
         .sheet(isPresented: $showingSchedule) { WeeklyScheduleOverview(model: model) }
         .sheet(isPresented: $importing, onDismiss: finishPendingReview) {
             ScheduleTextSheet(model: model, onImport: { periods, pauses in pendingPeriods = periods; pendingPauses = pauses })
@@ -89,7 +115,9 @@ struct ScheduleEditor: View {
     }
     private func add() {
         do {
-            let period = try WeeklyPeriod(profileID: profile.id, weekday: day, startMinute: ScheduleEngine.parseTime(start), endMinute: ScheduleEngine.parseTime(end, allowEndOfDay: true))
+            let period = try WeeklyPeriod(profileID: profile.id, weekday: day,
+                startMinute: Self.parseEntry(start, use24HourTime: use24),
+                endMinute: Self.parseEntry(end, use24HourTime: use24, endOfDay: true))
             model.reviewPeriods([period])
         } catch { model.draftError = error.localizedDescription }
     }
@@ -106,22 +134,26 @@ struct WeeklyPeriodEditor: View {
     init(model: AppModel, period: WeeklyPeriod, onSave: @escaping (WeeklyPeriod) -> Void) {
         self.model = model; self.period = period; self.onSave = onSave
         _day = State(initialValue: period.weekday)
-        _start = State(initialValue: ScheduleEngine.time(period.startMinute))
-        _end = State(initialValue: ScheduleEngine.time(period.endMinute))
+        let use24 = model.automation.preferences.use24HourTime
+        _start = State(initialValue: ScheduleEditor.displayTime(period.startMinute, use24HourTime: use24))
+        _end = State(initialValue: ScheduleEditor.displayTime(period.endMinute, use24HourTime: use24))
     }
     var body: some View {
         Form {
             Picker("Day", selection: $day) { ForEach(1...7, id: \.self) { Text(ScheduleTextImport.days[$0 - 1]).tag($0) } }
-            TextField("Start HH:mm", text: $start)
-            TextField("End HH:mm", text: $end)
+            TextField("Start", text: $start)
+            TextField("End", text: $end)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             HStack {
                 Button("Cancel") { dismiss() }; Spacer()
                 Button("Save") {
                     do {
                         var next = period; next.weekday = day
-                        next.startMinute = try ScheduleEngine.parseTime(start)
-                        next.endMinute = try ScheduleEngine.parseTime(end, allowEndOfDay: true)
+                        let use24 = model.automation.preferences.use24HourTime
+                        next.startMinute = try ScheduleEditor.parseEntry(start, use24HourTime: use24)
+                        if end != ScheduleEditor.displayTime(period.endMinute, use24HourTime: use24) {
+                            next.endMinute = try ScheduleEditor.parseEntry(end, use24HourTime: use24, endOfDay: true)
+                        }
                         try next.validate(profileIDs: Set(model.profiles.map(\.id)))
                         onSave(next); dismiss()
                     } catch { self.error = error.localizedDescription }
@@ -178,7 +210,7 @@ struct ScheduleConflictSheet: View {
                                 Text(overlapDescription(segment)).font(.caption)
                             }
                             Button("Override") { model.overrideScheduleConflict(conflict.id) }
-                        }.padding(.vertical, 8)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
                         Divider()
                     }
                 }
