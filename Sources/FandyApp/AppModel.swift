@@ -810,11 +810,21 @@ import ServiceManagement
         preparingUpdate = true; lifecycleToken = UUID(); stop()
         defaultResumeBlocked = true; clearActivation()
         do {
-            if !simulation, !helperAvailable(), machine.state != .system { throw ControlError.restorationUnverified }
             if !simulation, helperAvailable() {
+                // Record the outstanding release independently of how XPC fails.
+                _ = try machine.select(BuiltInProfiles.system)
+                let releaseGeneration = machine.generation
                 try await client.restoreAutomatic()
                 let status = try await client.status()
-                guard status.restoration?.verified == true else { throw ControlError.restorationUnverified }
+                guard machine.generation == releaseGeneration, machine.state == .restoringSystem else {
+                    throw ControlError.staleSession
+                }
+                guard status.automaticVerified, status.restoration?.verified == true else {
+                    throw ControlError.restorationUnverified
+                }
+                machine.restored(generation: releaseGeneration, verified: true)
+            } else if !simulation, machine.state != .system {
+                throw ControlError.restorationUnverified
             }
             await waitForCollection(); pendingSave?.cancel(); await saveLatest(); diagnostics?.flush()
             guard saveError == nil else { throw ControlError.invalidProfile("Save changes before updating.") }
@@ -827,7 +837,9 @@ import ServiceManagement
             helperHealth = .unavailable; updatePrepared = true
         } catch {
             preparingUpdate = false; hardwareError = "Update paused: fan handback or helper removal could not be verified."
-            machine = ControlMachine(chipPolicy: machine.chipPolicy); start()
+            // A retry must not mistake a failed release for a verified System state.
+            if machine.state != .system { _ = machine.fail(error) }
+            start()
             throw error
         }
     }

@@ -358,3 +358,79 @@ private final class DeferredReleaseSpy: FanHardwareIO, @unchecked Sendable {
     #expect(throws: ControlError.restorationUnverified) { try coordinator.apply(request, owner: owner) }
     #expect(scans == before + 2 && io.fans.allSatisfy { $0.mode == .automatic })
 }
+
+@Test func firstApplyRequiresAutomaticOwnershipUntilTheBatchBegins() throws {
+    for conflict in ["manual mode", "handover", "late manual mode", "late bounds", "invalid metadata"] {
+        let io = FanSpy()
+        var handover = false
+        let coordinator = HelperCoordinator(io: io, capabilities: qualifiedCapabilities(), read: {
+            var reading = io.snapshot()
+            reading.fanHandoverActive = handover
+            return reading
+        }, clock: { io.now })
+        #expect(coordinator.startup())
+        for _ in 0..<5 { _ = coordinator.status() }
+        let owner = UUID()
+        let lease = try coordinator.begin(LeaseRequest(generation: 1, required: SensorRole.safety), owner: owner)
+        let issued = try #require(coordinator.status().snapshot)
+        if conflict == "manual mode" { io.fans[0].mode = .manual }
+        if conflict == "handover" { handover = true }
+        io.normalize = { [unowned io] targets in
+            if conflict == "late manual mode" { io.fans[1].mode = .manual }
+            if conflict == "late bounds" { io.fans[1].maximumRPM -= 100 }
+            if conflict == "invalid metadata" { io.fans[1].actualRPM = .nan }
+            return targets
+        }
+        let request = TargetRequest(leaseID: lease.id, generation: 1, snapshotID: issued.id,
+            targets: [FanTarget(0, 3100), FanTarget(1, 3200)])
+        #expect(throws: (any Error).self, "\(conflict)") { try coordinator.apply(request, owner: owner) }
+        #expect(io.validatedInventories.isEmpty, "\(conflict)")
+        #expect(coordinator.leaseOwner == nil && coordinator.lastRestoration?.verified == true)
+        #expect(io.fans.allSatisfy { $0.mode.isAutomatic })
+    }
+}
+
+@Test func existingLeaseCannotOverwriteOwnershipChangedDuringPreflight() throws {
+    let io = FanSpy()
+    let (coordinator, lease, owner) = try leasedCoordinator(io)
+    let issued = try #require(coordinator.status().snapshot)
+    var request = TargetRequest(leaseID: lease.id, generation: 1, snapshotID: issued.id,
+        targets: [FanTarget(0, 3100), FanTarget(1, 3200)])
+    try coordinator.apply(request, owner: owner)
+    io.normalize = { [unowned io] targets in io.fans[0].targetRPM = 4000; return targets }
+    request.targets[1].rpm = 3300
+    #expect(throws: ControlError.restorationUnverified) { try coordinator.apply(request, owner: owner) }
+    #expect(io.validatedInventories.count == 1)
+    #expect(coordinator.leaseOwner == nil && coordinator.lastRestoration?.verified == true)
+    #expect(io.fans.allSatisfy { $0.mode.isAutomatic })
+}
+
+@Test func completedBatchRequiresMatchingOwnershipOnEveryAdapter() throws {
+    for evidence in [CompatibilityEvidence.locallyTested, .referenceSupported] {
+        for conflictAt in [1, 2] {
+            let io = FanSpy()
+            let capabilities = HardwareCapabilities(model: "Injected", stage: .qualifiedControl,
+                sensors: qualifiedCapabilities().sensors, topology: .verified, automaticRestoration: .verified,
+                manualTransaction: .verified, evidence: evidence)
+            let coordinator = HelperCoordinator(io: io, capabilities: capabilities, read: {
+                if io.validatedInventories.count == conflictAt { io.fans[0].targetRPM = 4000 }
+                return io.snapshot()
+            }, clock: { io.now })
+            #expect(coordinator.startup())
+            for _ in 0..<5 { _ = coordinator.status() }
+            let owner = UUID()
+            let lease = try coordinator.begin(LeaseRequest(generation: 1, required: SensorRole.safety), owner: owner)
+            let issued = try #require(coordinator.status().snapshot)
+            var request = TargetRequest(leaseID: lease.id, generation: 1, snapshotID: issued.id,
+                targets: [FanTarget(0, 3100), FanTarget(1, 3200)])
+            if conflictAt == 2 {
+                try coordinator.apply(request, owner: owner)
+                request.targets[1].rpm = 3300
+            }
+            #expect(throws: ControlError.restorationUnverified) { try coordinator.apply(request, owner: owner) }
+            #expect(io.validatedInventories.count == conflictAt)
+            #expect(coordinator.leaseOwner == nil && coordinator.lastRestoration?.verified == true)
+            #expect(io.fans.allSatisfy { $0.mode.isAutomatic })
+        }
+    }
+}

@@ -871,3 +871,12 @@ func everyNotebookUsesProductionPacketDiscovery(_ model: String) throws {
     }
     #expect(io.writes.count == 2)
 }
+
+@Test func referenceTransactionRejectsChangedHeldTargetBeforeWriting() throws {
+    let fixture = CompatibilitySMC()
+    for fan in 0..<2 { fixture.put("F\(fan)Md", 1, "ui8 ") }
+    #expect(throws: ControlError.restorationUnverified) {
+        try fixture.apply { fixture.put("F0Tg", 3500, "flt ", attributes: 212) }
+    }
+    #expect(fixture.writes.isEmpty)
+}
