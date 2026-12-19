@@ -68,8 +68,8 @@ public enum BuiltInProfiles {
         normalizeName(upgradeSchoolDefault(upgradeCoolChassisDefault(upgradeGamingDefault(profile))))
     }
     private static func upgradeGamingDefault(_ profile: Profile) -> Profile {
-        guard profile.id == "gaming", profile.defaultRevision == 1, profile.floor == 0,
-              !profile.automaticAtIdle,
+        guard profile.id == "gaming", profile.name == gaming.name, profile.defaultRevision == 1,
+              profile.kind == .custom, profile.floor == 0, !profile.automaticAtIdle, profile.targetTemperature == nil,
               matches(profile, curves: [FanCurve(.chip, [(55,0),(65,25),(72,45),(77,65),(81,85),(85,100)])]) else { return profile }
         var updated = profile
         updated.curves = gaming.curves; updated.defaultRevision = 2

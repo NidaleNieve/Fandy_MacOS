@@ -166,7 +166,9 @@ public enum ScheduleEngine {
         }
     }
     /// Override subtracts only overlapping minutes. Every non-overlapping remainder survives.
-    public static func overriding(_ incoming: WeeklyPeriod, in existing: [WeeklyPeriod]) -> [WeeklyPeriod] {
+    public static func overriding(_ incoming: WeeklyPeriod, in existing: [WeeklyPeriod],
+                                  preservingOccurrenceAt date: Date? = nil) -> [WeeklyPeriod] {
+        let activeMinute = date.flatMap { minuteOfWeek(at: $0, calendar: .current) }
         var result: [WeeklyPeriod] = []
         for period in existing where period.id != incoming.id {
             guard !conflicts(incoming, in: [period]).isEmpty else { result.append(period); continue }
@@ -176,7 +178,9 @@ public enum ScheduleEngine {
                 var cursor = piece.start
                 while cursor < piece.end {
                     let end = min(piece.end, (cursor / 1440 + 1) * 1440)
-                    result.append(WeeklyPeriod(profileID: period.profileID, weekday: cursor / 1440 + 1,
+                    // Keep a manual pause attached to the surviving current occurrence only.
+                    let id = activeMinute.map { (cursor..<end).contains($0) } == true ? period.id : UUID()
+                    result.append(WeeklyPeriod(id: id, profileID: period.profileID, weekday: cursor / 1440 + 1,
                                                startMinute: cursor % 1440, endMinute: end % 1440 == 0 ? 1440 : end % 1440))
                     cursor = end
                 }
@@ -184,13 +188,15 @@ public enum ScheduleEngine {
         }
         return result + [incoming]
     }
+    private static func minuteOfWeek(at date: Date, calendar: Calendar) -> Int? {
+        let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
+        guard let day = components.weekday, let hour = components.hour, let minute = components.minute else { return nil }
+        return (day + 5) % 7 * 1440 + hour * 60 + minute
+    }
     /// Calendar scheduling uses local wall time; DST gaps/repetitions follow Calendar components.
     /// A repeated hour is active on both occurrences. Temporary durations use a separate clock.
     public static func active(in config: AutomationConfiguration, at date: Date, calendar: Calendar = .current) -> WeeklyPeriod? {
-        let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
-        guard let day = components.weekday, let hour = components.hour, let minute = components.minute else { return nil }
-        let isoDay = (day + 5) % 7
-        let weekMinute = isoDay * 1440 + hour * 60 + minute
+        guard let weekMinute = minuteOfWeek(at: date, calendar: calendar) else { return nil }
         return config.periods.first { period in
             period.enabled && period.segments.contains { $0.start <= weekMinute && weekMinute < $0.end }
             && !config.pauses.contains { $0.contains(date, profile: period.profileID) }

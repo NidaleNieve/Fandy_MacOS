@@ -315,3 +315,30 @@ private actor DelayedAutomationClient: PrivilegedFanClient {
     #expect(model.manualIntent?.profileID == "max"); #expect(model.machine.selected.id == "max")
     #expect(model.scheduledPeriodID == nil)
 }
+
+@MainActor @Test func recoveryUndoAfterFailedSaveInvalidatesStaleScheduleRetry() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let blocker = dir.appendingPathComponent("blocked")
+    try Data("file".utf8).write(to: blocker)
+    let model = makeAutomationModel(blocker.appendingPathComponent("profiles.json"))
+    model.editorHistory.groupsByEvent = false
+    let old = WeeklyPeriod(profileID: "school", weekday: 1, startMinute: 500, endMinute: 600)
+    model.automation.periods = [old]
+    model.editorHistory.beginUndoGrouping()
+    model.removePeriod(old.id)
+    model.editorHistory.endUndoGrouping()
+    let incoming = WeeklyPeriod(profileID: "gaming", weekday: 2, startMinute: 500, endMinute: 600)
+    model.reviewPeriods([incoming]); await model.waitForCollection()
+    #expect(model.saveError != nil)
+    model.editorHistory.undo()
+    #expect(model.automation.periods == [old])
+    try FileManager.default.removeItem(at: blocker)
+    model.editorHistory.beginUndoGrouping()
+    model.select("gaming"); await model.waitForCollection()
+    model.editorHistory.endUndoGrouping()
+    #expect(model.automation.periods == [old])
+    await model.prepareForTermination()
+    #expect(ProfileStore(url: blocker.appendingPathComponent("profiles.json")).load().automation.periods == [old])
+}

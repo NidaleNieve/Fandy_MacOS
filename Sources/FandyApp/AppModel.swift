@@ -300,6 +300,11 @@ import ServiceManagement
             }
             let effect = try machine.select(profile)
             if manual {
+                if profile.kind == .system && powerLifecycle != .awake {
+                    sleepResumeProfileID = profile.id
+                    sleepWasScheduled = false
+                    sleepHadManualIntent = false
+                }
                 applyActivationDefault(profile)
             }
             logger.notice("Profile changed to \(profile.name, privacy: .public)")
@@ -538,6 +543,7 @@ import ServiceManagement
         config.preferences.shortcuts = config.preferences.shortcuts.filter { binding in binding.key == "menu" || next.contains { $0.id == binding.key } }
         do {
             try PortableConfiguration(profiles: next, automation: config).validate()
+            failedCollection = nil; failedConfiguration = nil
             registerConfigurationUndo()
             let activeID = machine.selected.id
             reconcileApplicationRules(config); profiles = next; automation = config; editorSelection = selection; scheduleReview = nil
@@ -724,6 +730,18 @@ import ServiceManagement
     func systemDidWake() async {
         guard powerLifecycle == .suspended || powerLifecycle == .suspending else { return }
         powerLifecycle = .resuming; lifecycleToken = UUID(); let token = lifecycleToken
+        let transition = powerTransitionCount
+        defer {
+            // A newer selection revokes this wake's work, but cannot leave polling suspended.
+            // A further sleep owns its own transition and must stay suspended.
+            if transition == powerTransitionCount {
+                powerLifecycle = .awake
+                sleepResumeProfileID = nil; sleepWasScheduled = false; sleepHadManualIntent = false; sleepResumeBlocked = false
+                updates?.synchronize()
+                if sleepPollingWasRunning && !quitting && loop == nil { loop = Task { [weak self] in await self?.pollUntilCancelled() } }
+                sleepPollingWasRunning = false
+            }
+        }
         snapshot = nil; hardware = injectedProvider; freshness = SensorFreshnessMonitor()
         observedApplicationInstances = nil; pendingApplicationLaunches.removeAll()
         if let effect = try? machine.select(BuiltInProfiles.system) { await execute(effect) }
@@ -741,8 +759,8 @@ import ServiceManagement
         expireActivation()
         let occurrence = ScheduleEngine.active(in: automation, at: wallClock())
         let activeSchedule = occurrence?.id == blockedScheduleID ? nil : occurrence
-        let fallback = sleepWasScheduled || (sleepHadManualIntent && manualIntent == nil) ? automation.preferences.defaultProfileID : (sleepResumeProfileID ?? "system")
-        let desired = sleepResumeBlocked ? "system" : (manualIntent?.profileID ?? activeSchedule?.profileID ?? fallback)
+        let fallback = sleepWasScheduled || (sleepHadManualIntent && manualIntent == nil) ? resumableDefaultID : sleepResumeProfileID
+        let desired = sleepResumeBlocked ? "system" : (manualIntent?.profileID ?? activeSchedule?.profileID ?? fallback ?? "system")
         let profile = activationProfile(desired) ?? BuiltInProfiles.system
         let now = simulation ? snapshot?.sampledAt ?? clock() : clock()
         let readingsValid = snapshot.map { (try? $0.validate(now: now, required: profile.kind == .system ? [] : profile.requiredSensors(chipPolicy: machine.chipPolicy))) != nil } ?? false
@@ -756,10 +774,6 @@ import ServiceManagement
             clearActivation(); defaultResumeBlocked = true
             hardwareError = hardwareError ?? "Could not resume cooling after wake; macOS control retained."
         }
-        sleepResumeProfileID = nil; sleepWasScheduled = false; sleepHadManualIntent = false; sleepResumeBlocked = false
-        updates?.synchronize()
-        if sleepPollingWasRunning && !quitting && loop == nil { loop = Task { [weak self] in await self?.pollUntilCancelled() } }
-        sleepPollingWasRunning = false
     }
     // Reset hook for diagnostics; native notifications use the async sleep/wake methods.
     func powerTransition() {
