@@ -118,6 +118,7 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
             self.coordinator = readyControl; self.recovery = recovery
             bootstrap = .init(stage: .ready, attempt: retry.attempts)
             diagnostic.failure = hardware.device.failure
+            diagnostic.chipSensorDiscovery = hardware.device.chipSensorDiscovery
             publishBootstrap(phase: "ready")
             publishStatus()
             logger.notice("Helper backend ready")

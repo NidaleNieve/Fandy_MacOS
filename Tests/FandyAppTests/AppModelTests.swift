@@ -298,10 +298,19 @@ private actor MaximumClient: PrivilegedFanClient {
     var applies = 0
     var restores = 0
     var blocker: String?
+    var handoverActive = false
+    var ownershipFault: String?
     func block() { blocker = "Known competing fan controller is running." }
+    func observeOwnership(manual: Bool, handover: Bool) {
+        for index in fans.indices { fans[index].mode = manual ? .manual : .system }
+        handoverActive = handover
+        ownershipFault = manual || handover ? ControlError.restorationUnverified.localizedDescription : nil
+    }
     func status() -> HelperStatus {
         var snapshot = monitoringFixture(); snapshot.fans = fans
-        var status = HelperStatus(automaticVerified: fans.allSatisfy { $0.mode == .automatic }, manualQualified: true, snapshot: snapshot)
+        snapshot.fanHandoverActive = handoverActive
+        var status = HelperStatus(automaticVerified: snapshot.appleOwnershipObserved, manualQualified: true,
+            snapshot: snapshot, fault: ownershipFault)
         status.recoveryBlocker = blocker; return status
     }
     func apply(_ targets: [FanTarget], generation: UInt64) throws { try apply(targets, generation: generation, required: []) }
@@ -346,6 +355,38 @@ private actor MaximumClient: PrivilegedFanClient {
     }
 }
 
+@MainActor @Test(arguments: [true, false])
+func maximumExplainsObservedOwnershipBlockerAndClearsWhenAutomatic(manual: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let client = MaximumClient()
+    await client.observeOwnership(manual: manual, handover: !manual)
+    let caps = HardwareCapabilities(model: "Test", stage: .qualifiedControl, topology: .referenceSupported,
+        automaticRestoration: .referenceSupported, manualTransaction: .referenceSupported)
+    let model = AppModel(storeURL: directory.appendingPathComponent("profiles.json"), autoStart: false,
+        client: client, capabilities: caps, helperAvailable: { true }, clock: { 10 })
+
+    await model.tick()
+    #expect(model.helperHealth == .monitoring && model.ownership == .manualObserved)
+    #expect(!model.canActivate(BuiltInProfiles.maximum))
+    let reason = manual ? "A fan is in manual mode. Return the fans to macOS control first."
+                        : "A firmware fan handover is active. Return the fans to macOS control first."
+    #expect(model.eligibility(BuiltInProfiles.maximum).reason == reason)
+    #expect(model.statusText == reason)
+    model.select("max")
+    #expect(model.machine.selected.kind == .system)
+    let export = try #require(JSONSerialization.jsonObject(with: model.sanitizedDiagnostics()) as? [String: Any])
+    #expect(export["controlBlocker"] as? String == (manual ? "manualFanMode" : "firmwareHandoverActive"))
+    let counts = await client.counts()
+    #expect(counts.0 == 0 && counts.1 == 0)
+
+    await client.observeOwnership(manual: false, handover: false)
+    await model.tick()
+    #expect(model.isSelected("system") && model.canActivate(BuiltInProfiles.maximum))
+    let recovered = try #require(JSONSerialization.jsonObject(with: model.sanitizedDiagnostics()) as? [String: Any])
+    #expect(recovered["controlBlocker"] == nil)
+}
+
 @MainActor @Test func competingControllerRemovesProductionEligibilityBeforeClick() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -355,6 +396,11 @@ private actor MaximumClient: PrivilegedFanClient {
     let model = AppModel(storeURL: directory.appendingPathComponent("profiles.json"), autoStart: false,
         client: client, capabilities: caps, helperAvailable: { true }, clock: { 10 })
     await model.tick(); #expect(!model.canActivate(BuiltInProfiles.maximum)); #expect(model.hardwareError != nil)
+    #expect(model.eligibility(BuiltInProfiles.maximum).reason == "Known competing fan controller is running.")
+    let diagnostics = try model.sanitizedDiagnostics()
+    let export = try #require(JSONSerialization.jsonObject(with: diagnostics) as? [String: Any])
+    #expect(export["controlBlocker"] as? String == "exclusiveControlUnavailable")
+    #expect(!String(decoding: diagnostics, as: UTF8.self).contains("Known competing fan controller"))
     model.select("max"); #expect(model.machine.selected.kind == .system)
     #expect(await client.counts().0 == 0)
 }

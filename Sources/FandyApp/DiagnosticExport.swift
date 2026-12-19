@@ -23,6 +23,7 @@ private struct DiagnosticExport: Encodable {
     let sensorGroups: [SensorGroup]
     let controllerState: String
     let helperHealth: String
+    let controlBlocker: String?
     let hardwareStage: String
     let ownership: String
     let compatibilityEvidence: String
@@ -50,6 +51,7 @@ private struct DiagnosticExport: Encodable {
         sensorGroups = app.capabilities.sensors.map(SensorGroup.init)
         controllerState = app.machine.state.rawValue
         helperHealth = app.helperHealth.rawValue
+        controlBlocker = app.observedControlBlocker?.code.rawValue
         hardwareStage = app.capabilities.stage.rawValue
         ownership = app.ownership.rawValue
         compatibilityEvidence = app.capabilities.compatibilityEvidence.rawValue

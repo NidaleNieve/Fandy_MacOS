@@ -70,3 +70,30 @@ func nativeProfileDiagnosticsWaitForAuthenticatedRuntimeCapabilities(_ action: H
     #expect(try ProductionRecoveryDiagnostics.quietProfile(fans: [.init(id: 0, min: 1000, max: 6000, actual: 5900)]) == nil)
     #expect(try ProductionRecoveryDiagnostics.quietProfile(fans: [.init(id: 0, min: 1000, max: 6000, actual: 2000)]) == nil)
 }
+
+@MainActor @Test func m3ProDiagnosticExportKeepsOnlyStructuredChipDiscoveryCounts() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let identity = DeviceIdentity(model: "Mac15,6", chip: "Apple M3 Pro", appleSilicon: true)
+    var status = HelperStatus(automaticVerified: true, manualQualified: true,
+        snapshot: HardwareSnapshot(at: 10, sensors: [], fans: [.init(id: 0, min: 1000, max: 6000, actual: 0)]))
+    let input = """
+    {"phase":"ready","progressAt":10,"fans":[],"chipSensorDiscovery":{
+      "efficiency":{"available":4,"absent":0,"invalid":0,"failed":0},
+      "performance":{"available":10,"absent":1,"invalid":0,"failed":1},
+      "gpu":{"available":0,"absent":9,"invalid":0,"failed":0,"raw":"private reading"},
+      "unknown":"untrusted message"}}
+    """
+    status.diagnostic = try JSONDecoder().decode(HelperDiagnosticReport.self, from: Data(input.utf8))
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false,
+        client: BootstrapClient(status), helperAvailable: { true }, deviceIdentity: identity, clock: { 10 })
+    await model.tick()
+    let data = try model.sanitizedDiagnostics()
+    let report = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let helper = try #require(report["helperDiagnostic"] as? [String: Any])
+    let groups = try #require(helper["chipSensorDiscovery"] as? [String: [String: Int]])
+    #expect(groups["gpu"]?["absent"] == 9)
+    #expect(groups["performance"]?["failed"] == 1)
+    #expect(!String(decoding: data, as: UTF8.self).contains("private reading"))
+    #expect(!String(decoding: data, as: UTF8.self).contains("untrusted message"))
+}

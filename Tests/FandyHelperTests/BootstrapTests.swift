@@ -9,6 +9,8 @@ private final class StartupPackets: SMCStructTransport {
     let identity: DeviceIdentity
     var values: [String: (String, UInt8, [UInt8])] = [:]
     var operations: [(String, UInt8)] = []
+    var failValue: String?
+    var transportFailure = false
     init(_ identity: DeviceIdentity) {
         self.identity = identity
         values["FNum"] = ("ui8 ", 128, [2])
@@ -30,6 +32,11 @@ private final class StartupPackets: SMCStructTransport {
         operations.append((key, input[42]))
         var output = [UInt8](repeating: 0, count: 80)
         guard let item = values[key] else { output[40] = 0x84; return .init(bytes: output, count: 80) }
+        if input[42] == 5 && key == failValue {
+            if transportFailure { throw HardwareError.smc(Int32(bitPattern: 0xFAD00084)) }
+            output[40] = 0x84
+            return .init(bytes: output, count: 80)
+        }
         switch input[42] {
         case 9: output[28] = UInt8(item.2.count); output.replaceSubrange(32..<36, with: item.0.utf8.reversed()); output[36] = item.1
         case 5: output.replaceSubrange(48..<(48 + item.2.count), with: item.2)
@@ -148,5 +155,58 @@ func actualHelperBootstrapRestoresBeforeSensorDiscovery(_ identity: DeviceIdenti
     #expect(!packets.operations.contains { $0.1 == 6 })
     fence.cancel()
     #expect(throws: (any Error).self) { try hardware.verifyUnchangedTargets(targets, fans: fans) }
+    #expect(!packets.operations.contains { $0.1 == 6 })
+}
+
+@Test(arguments: [false, true])
+func m3ProMissingValueAfterSuccessfulMetadataIsNotAnAbsentProbe(_ transportFailure: Bool) throws {
+    let packets = StartupPackets(.init(model: "Mac15,6", chip: "Apple M3 Pro", appleSilicon: true))
+    packets.failValue = "Tp1J"
+    packets.transportFailure = transportFailure
+    let reader = SMCReader(transport: packets)
+    let device = DeviceRegistry.resolve(identity: packets.identity, read: reader.read)
+    #expect(packets.operations.filter { $0.0 == "Tp1J" }.map { $0.1 } == [9, 5])
+    #expect(!device.capabilities.permits(BuiltInProfiles.gaming))
+    #expect(device.capabilities.permits(BuiltInProfiles.maximum))
+    #expect(device.capabilities.canRestore)
+    #expect(!packets.operations.contains { $0.1 == 6 })
+}
+
+@Test func m3ProIdleDiscoveryReportsMissingInvalidAndFailedProbesWithoutMeasurements() async throws {
+    let packets = StartupPackets(.init(model: "Mac15,6", chip: "Apple M3 Pro", appleSilicon: true))
+    packets.values = packets.values.filter { !$0.key.hasPrefix("Tg") }
+    packets.values.removeValue(forKey: "Tp0D")
+    packets.values["Tp0L"] = ("flt ", 128, StartupPackets.bytes(.nan))
+    packets.failValue = "Tp1J"
+    let service = HelperService(hardwareFactory: { _ in
+        try AppleFanHardware(reader: SMCReader(transport: packets), identity: packets.identity)
+    }, controllerPresence: ControllerPresenceObservation(inspect: {}))
+    await withCheckedContinuation { done in service.queue.async { service.startBackend(); done.resume() } }
+    let value = service.statusCache.read(at: ProcessInfo.processInfo.systemUptime)
+    #expect(value.bootstrap?.stage == .ready && value.automaticVerified)
+    let caps = try #require(value.capabilities)
+    #expect(!caps.permits(BuiltInProfiles.gaming))
+    #expect(caps.permits(BuiltInProfiles.maximum))
+    #expect(!packets.operations.contains { $0.1 == 6 })
+    let status = try Wire.decode(HelperStatus.self, from: Wire.encode(value))
+    let data = try JSONEncoder().encode(status.diagnostic)
+    let report = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let groups = try #require(report["chipSensorDiscovery"] as? [String: [String: Int]])
+    #expect(groups == [
+        "efficiency": ["available": 4, "absent": 0, "invalid": 0, "failed": 0],
+        "performance": ["available": 9, "absent": 1, "invalid": 1, "failed": 1],
+        "gpu": ["available": 0, "absent": 9, "invalid": 0, "failed": 0]
+    ])
+}
+
+@Test(arguments: ["Ftst", "F0Md"])
+func missingOwnershipValueAfterDiscoveryCannotBeTreatedAsAnAbsentKey(_ key: String) {
+    let packets = StartupPackets(.init(model: "Mac15,6", chip: "Apple M3 Pro", appleSilicon: true))
+    packets.values[key] = ("ui8 ", 208, [0])
+    packets.failValue = key
+    let device = DeviceRegistry.resolveFans(identity: packets.identity, read: SMCReader(transport: packets).read)
+    #expect(!device.capabilities.canControl)
+    #expect(device.fanInterface == nil)
+    #expect(device.failure?.operation == "read_value")
     #expect(!packets.operations.contains { $0.1 == 6 })
 }
