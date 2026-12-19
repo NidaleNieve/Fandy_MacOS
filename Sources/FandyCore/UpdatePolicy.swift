@@ -3,7 +3,7 @@ import Foundation
 /// Shared with the signed helper. Release verification checks this against Info.plist.
 public enum FandyBuild {
     public static let version = "0.4.0"
-    public static let identifier = "37"
+    public static let identifier = "38"
 }
 
 public enum UpdateFrequency: String, Codable, Sendable, CaseIterable, Identifiable {
@@ -46,6 +46,8 @@ public struct UpdatePolicy: Equatable, Sendable {
     private var flight: Task<Void, Error>?
     private let operation: @MainActor () async throws -> Void
     public init(operation: @escaping @MainActor () async throws -> Void) { self.operation = operation }
+    /// A cancelled update must re-verify handback before any subsequent installation.
+    public func invalidateReadiness() { ready = false }
     public func prepare() async throws {
         if ready { return }
         if let flight { try await flight.value; return }

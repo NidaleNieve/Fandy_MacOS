@@ -886,6 +886,13 @@ import ServiceManagement
             throw error
         }
     }
+    func resumeAfterCancelledUpdate() {
+        guard updatePrepared, !quitting else { return }
+        updatePrepared = false
+        preparingUpdate = false
+        start()
+    }
+
     func discardFailedConfiguration() { failedConfiguration = nil }
     private func scheduleSave() {
         unsavedChanges = true; pendingSave?.cancel()

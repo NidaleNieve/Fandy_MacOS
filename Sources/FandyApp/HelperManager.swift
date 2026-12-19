@@ -111,16 +111,54 @@ import FandyHardware
     static func replace(client: FanXPCClient, allowUnavailable: Bool = false, bootstrapFailed: Bool = false) async throws {
         try await lifecycle.run {
             try validateCurrentInstallation()
-            if service.status == .enabled {
-                do { try await client.restoreAutomatic() }
-                catch let failure as HelperFailure where allowUnavailable && failure.kind == .serviceUnavailable { }
-                catch ControlError.helperUnavailable where allowUnavailable { }
-                catch { guard bootstrapFailed else { throw error } }
-                try await unregister(service: service)
-            }
-            client.disconnectForRecoveryTest()
-            try installNative()
+            try await replaceRegistration(allowUnavailable: allowUnavailable, bootstrapFailed: bootstrapFailed,
+                status: { service.status }, restore: { try await client.restoreAutomatic() },
+                unregister: { try await unregister(service: service) },
+                disconnect: { client.disconnectForRecoveryTest() }, install: { try installNative() },
+                pause: { try await Task.sleep(for: $0) })
         }
+    }
+    static func replaceRegistration(allowUnavailable: Bool, bootstrapFailed: Bool,
+        status: () -> SMAppService.Status, restore: () async throws -> Void,
+        unregister: () async throws -> Void, disconnect: () -> Void, install: () throws -> Void,
+        pause: (Duration) async throws -> Void) async throws {
+        var handbackVerified = false
+        let initial = status()
+        guard initial != .requiresApproval else { return }
+        if initial == .enabled {
+            do { try await restore(); handbackVerified = true }
+            catch let failure as HelperFailure where allowUnavailable && failure.kind == .serviceUnavailable { }
+            catch ControlError.helperUnavailable where allowUnavailable { }
+            catch { guard bootstrapFailed else { throw error } }
+            guard status() == .enabled else { throw ControlError.helperUnavailable }
+            try await unregister()
+        }
+        disconnect()
+        let removed = status()
+        guard removed != .requiresApproval else { return }
+        guard handbackVerified, removed == .notRegistered else {
+            try install()
+            return
+        }
+        // Only this replacement owns a confirmed removal. Allow time for registration
+        // to publish, then retry once without repeating handback or removal.
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            do { try install() }
+            catch let error as NSError where attempt == 0 && error.domain == SMAppServiceErrorDomain &&
+                error.code == Int(kSMErrorServiceUnavailable) { }
+            var observed = status()
+            if observed == .notRegistered {
+                try await pause(.seconds(1))
+                observed = status()
+            }
+            switch observed {
+            case .enabled, .requiresApproval: return
+            case .notRegistered: continue
+            default: throw ControlError.helperUnavailable
+            }
+        }
+        throw ControlError.helperUnavailable
     }
     private static func unregister(service: SMAppService) async throws {
         // Bridge the documented completion API on the main actor. macOS 15's SDK

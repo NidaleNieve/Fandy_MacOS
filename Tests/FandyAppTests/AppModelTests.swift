@@ -280,6 +280,7 @@ private actor DeferredControlClient: PrivilegedFanClient {
                          client: client, capabilities: release, helperAvailable: { true }, clock: { 10 })
     await model.tick()
     #expect(model.machine.state == .fault); #expect(!model.isSelected("system"))
+    #expect(!model.profileButtonActive("system"))
     #expect(model.helperHealth == .fault); #expect(await client.counts().0 == 0)
 }
 
@@ -369,6 +370,7 @@ func maximumExplainsObservedOwnershipBlockerAndClearsWhenAutomatic(manual: Bool)
     await model.tick()
     #expect(model.helperHealth == .monitoring && model.ownership == .manualObserved)
     #expect(model.menuSelectionID == nil)
+    #expect(!model.profileButtonActive("system") && !model.profileButtonActive("max"))
     #expect(!model.canActivate(BuiltInProfiles.maximum))
     let reason = manual ? "A fan is in manual mode. Return the fans to macOS control first."
                         : "A firmware fan handover is active. Return the fans to macOS control first."
@@ -543,4 +545,15 @@ private actor EnvelopeClient: PrivilegedFanClient {
     model.select("gaming"); await model.tick()
     #expect(model.machine.selected.id == "system" && model.machine.generation == generation)
     await model.prepareForTermination()
+}
+
+@MainActor @Test func startupHandbackCannotClaimAnActiveProfileWithoutAnyReadings() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false,
+                         client: MaximumClient(), helperAvailable: { true })
+    _ = try model.machine.select(BuiltInProfiles.system)
+    let active = model.profileButtonActive("system")
+    #expect(!active)
+    #expect(model.menuSelectionID == nil)
 }

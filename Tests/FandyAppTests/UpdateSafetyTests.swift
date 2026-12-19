@@ -167,3 +167,57 @@ private actor UpdateClient: PrivilegedFanClient {
     controller.installNow()
     #expect(!controller.installingNow)
 }
+
+@MainActor @Test func cancellationDuringVerifiedReleaseRestartsMonitoringAndInvalidatesReadiness() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = UpdateClient()
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false,
+                         client: client, helperAvailable: { true })
+    defer { model.stop() }
+    var resumed = false
+    let preparation = UpdatePreparation { try await model.prepareForUpdate() }
+    let controller = UpdateController(preparation: preparation, model: model)
+    await client.onReadback { [weak controller] in controller?.clearPending() }
+    controller.postponeRelaunch { resumed = true }
+    for _ in 0..<200 where controller.installingNow { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(!resumed && !controller.installationPending)
+    #expect(!model.preparingUpdate && !preparation.ready)
+    #expect(model.canActivate(BuiltInProfiles.system))
+    #expect(model.machine.selected.kind == .system)
+    #expect(!controller.status.contains("Ready"))
+    #expect(!(await client.events()).contains("apply"))
+}
+
+@MainActor @Test func abortAfterPreparationResumesPollingAndForcesFreshPreparation() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    defer { model.stop() }
+    var attempts = 0
+    let preparation = UpdatePreparation { attempts += 1; try await model.prepareForUpdate() }
+    let controller = UpdateController(preparation: preparation, model: model)
+    for attempt in 1...2 {
+        var resumed = false
+        controller.postponeRelaunch { resumed = true }
+        for _ in 0..<200 where controller.installingNow { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(resumed && model.preparingUpdate && preparation.ready)
+        controller.clearPending()
+        #expect(!model.preparingUpdate && !preparation.ready)
+        #expect(attempts == attempt)
+        let previous = model.tickCount
+        for _ in 0..<50 where model.tickCount == previous { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.tickCount > previous)
+        #expect(model.machine.selected.kind == .system)
+    }
+}
+
+@MainActor @Test func immediateCancellationLeavesMonitoringAlone() async throws {
+    var attempts = 0
+    let controller = UpdateController(preparation: UpdatePreparation { attempts += 1 })
+    controller.postponeRelaunch { Issue.record("Cancelled relaunch resumed") }
+    controller.clearPending()
+    for _ in 0..<200 where controller.installingNow { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(attempts == 0)
+    #expect(controller.status.isEmpty)
+}

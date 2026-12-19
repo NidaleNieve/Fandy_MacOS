@@ -21,6 +21,17 @@ enum ProfileEditorPresentation {
 }
 
 extension AppModel {
+    /// Acknowledge an accepted selection immediately. Control and diagnostics
+    /// still require the independent confirmation in isSelected.
+    func profileButtonActive(_ id: String) -> Bool {
+        guard machine.selected.id == id else { return false }
+        switch machine.state {
+        case .initializingCustom: return true
+        case .restoringSystem: return machine.fault == nil && (simulation || helperHealth == .controlReady)
+        case .system, .customActive, .fault: return isSelected(id)
+        }
+    }
+
     func resetFanResponse() {
         guard var profile = edited, !profile.protected else { return }
         profile.fanResponse = BuiltInProfiles.all.first { $0.id == profile.id }?.fanResponse ?? 1
@@ -147,9 +158,12 @@ private struct ProfileDetail: View {
                     Toggle("Show in menu bar", isOn: Binding(get: { profile.showInMenuBar }, set: { value in
                         var next = profile; next.showInMenuBar = value; model.update(next)
                     })).accessibilityIdentifier("profile.menu-visibility").controlSize(.small).fixedSize()
-                    Button(model.isSelected(profile.id) ? "Active" : "Use Profile") { model.select(profile.id) }
-                        .disabled(model.isSelected(profile.id) || !model.canActivate(profile))
-                        .buttonStyle(.borderedProminent)
+                    let active = model.profileButtonActive(profile.id)
+                    Button { model.select(profile.id) } label: {
+                        Text(active ? "Active" : "Use Profile").frame(minWidth: 70)
+                    }
+                    .disabled(active || !model.canActivate(profile))
+                    .buttonStyle(.bordered)
                 }
                 ViewThatFits(in: .horizontal) {
                     Picker("Profile section", selection: Binding(get: { tab }, set: { model.editorPresentation.tab = $0 })) {
@@ -189,7 +203,12 @@ private struct ProfileDetail: View {
     private func expandUsedSections(_ profile: Profile) {
         chipExpanded = profile.curves.contains { $0.input == .chip && $0.enabled } || profile.targetTemperature?.input == .chip
         chassisExpanded = profile.curves.contains { $0.input != .chip && $0.enabled } || profile.targetTemperature.map { $0.input != .chip } == true
-        if let input = profile.targetTemperature?.input, input != .chip { model.curveInput = input }
+        if let input = profile.targetTemperature?.input, input != .chip {
+            model.curveInput = input
+        } else if !profile.curves.contains(where: { $0.enabled && $0.input == model.curveInput && $0.input != .chip }),
+                  let first = profile.curves.first(where: { $0.enabled && $0.input != .chip }) {
+            model.curveInput = first.input
+        }
     }
     @ViewBuilder private func fanControls(_ profile: Profile) -> some View {
         if profile.kind == .system { Text("Returns all fans to Apple automatic control.").foregroundStyle(.secondary) }

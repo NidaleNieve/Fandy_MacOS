@@ -16,7 +16,8 @@ import FandyCore
     private(set) var installationPending = false
     private(set) var status = ""
     private(set) var canCheck = false
-    init(preparation: UpdatePreparation) {
+    init(preparation: UpdatePreparation, model: AppModel? = nil) {
+        self.model = model
         self.preparation = preparation
         super.init()
     }
@@ -24,8 +25,7 @@ import FandyCore
         self.init(preparation: UpdatePreparation { [weak model] in
             guard let model else { throw ControlError.helperUnavailable }
             try await model.prepareForUpdate()
-        })
-        self.model = model
+        }, model: model)
         driver = AcceptedUpdateDriver(hostBundle: .main, delegate: self)
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: self)
         synchronize()
@@ -54,9 +54,20 @@ import FandyCore
         if installationPending { presentPendingUpdate() } else { updater.checkForUpdates() }
     }
     func prepareInstallation() async -> Bool {
+        guard installationPending else { return false }
         status = "Preparing update…"
-        do { try await preparation.prepare(); status = "Ready to install"; return true }
-        catch { status = "Update paused. Restore System control and try again."; return false }
+        do {
+            try await preparation.prepare()
+            guard installationPending else {
+                resumeAfterCancellation()
+                return false
+            }
+            status = "Ready to install"
+            return true
+        } catch {
+            if installationPending { status = "Update paused. Restore System control and try again." }
+            return false
+        }
     }
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock: @escaping () -> Void) -> Bool {
         installationPending = true
@@ -116,6 +127,14 @@ import FandyCore
     }
     func clearPending() {
         installationPending = false; installDownloaded = nil; reminderAt = nil; driver?.acceptedInstallation = false
+        status = ""
+        resumeAfterCancellation()
+    }
+    private func resumeAfterCancellation() {
+        // Let in-flight handback finish before restarting monitoring.
+        guard preparation.ready else { return }
+        preparation.invalidateReadiness()
+        model?.resumeAfterCancelledUpdate()
     }
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
     nonisolated func standardUserDriverWillShowModalAlert() { Task { @MainActor in NSApp.activate(ignoringOtherApps: true) } }

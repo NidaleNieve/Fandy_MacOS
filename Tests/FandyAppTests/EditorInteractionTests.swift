@@ -221,3 +221,67 @@ import FandyCore
     #expect(editable.allSatisfy { $0.startMinute == 1260 && $0.endMinute == 60 })
     #expect(ScheduleOverviewRow.rows(day: 1, periods: model.automation.periods).first?.continued == true)
 }
+
+@MainActor @Test func profileButtonTracksAcceptedSelectionsBeforeHardwareConfirmation() async {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    await model.tick()
+    model.editorSelection = "gaming"
+    #expect(!model.profileButtonActive("gaming"))
+    model.select("gaming")
+    #expect(model.profileButtonActive("gaming"))
+    #expect(!model.isSelected("gaming") && model.machine.state == .initializingCustom)
+    model.select("cool-chassis")
+    #expect(!model.profileButtonActive("gaming") && model.profileButtonActive("cool-chassis"))
+    for _ in 0..<4 {
+        await model.tick()
+        #expect(model.profileButtonActive("cool-chassis"))
+        #expect(!model.isSelected("cool-chassis"))
+    }
+    for _ in 0..<3 { await model.tick() }
+    #expect(model.isSelected("cool-chassis") && model.profileButtonActive("cool-chassis"))
+    model.select("max")
+    #expect(model.profileButtonActive("max") && !model.isSelected("max"))
+    model.select("system")
+    #expect(model.profileButtonActive("system") && !model.isSelected("system"))
+    #expect(!model.profileButtonActive("max"))
+}
+
+@MainActor @Test func failedStartupClearsImmediateProfileFeedback() async {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    model.select("gaming")
+    #expect(model.profileButtonActive("gaming"))
+    model.scenario = .sensorFailure
+    await model.tick()
+    #expect(!model.profileButtonActive("gaming"))
+    #expect(model.machine.fault != nil)
+}
+
+@MainActor @Test func switchingProfilesShowsTheEnabledChassisCurveWithoutChangingTuning() async throws {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    var other = BuiltInProfiles.coolChassis
+    other.curves = [BuiltInProfiles.airflow]
+    model.update(other)
+    model.curveInput = .trackpad
+    let window = ProfilesWindow.make(content: ProfileEditor(model: model))
+    defer { window.close() }
+    let view = try #require(window.contentView)
+    view.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(100))
+    model.editorSelection = other.id
+    view.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(120))
+    #expect(model.curveInput == .airflow)
+    #expect(model.edited == other)
+    model.curveInput = .actuator
+    view.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(model.curveInput == .actuator)
+    #expect(model.machine.selected.kind == .system)
+}
