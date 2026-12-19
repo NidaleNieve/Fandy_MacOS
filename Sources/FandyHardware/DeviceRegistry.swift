@@ -41,7 +41,10 @@ public struct ResolvedDevice: Sendable {
     public let fanInterface: FanInterface?
     public let failure: HelperFailure?
     public let acquisitionKeys: [String]
-    public init(identity: DeviceIdentity, capabilities: HardwareCapabilities, mappings: [SensorMapping], fanInterface: FanInterface?, failure: HelperFailure? = nil) {
+    public let chipSensorDiscovery: ChipSensorDiscovery?
+    public init(identity: DeviceIdentity, capabilities: HardwareCapabilities, mappings: [SensorMapping], fanInterface: FanInterface?,
+                failure: HelperFailure? = nil, chipSensorDiscovery: ChipSensorDiscovery? = nil) {
+        self.chipSensorDiscovery = chipSensorDiscovery
         self.identity = identity; self.capabilities = capabilities; self.mappings = mappings; self.fanInterface = fanInterface; self.failure = failure
         self.acquisitionKeys = Set(mappings.flatMap(\.keys)).sorted()
     }
@@ -76,9 +79,9 @@ public enum DeviceRegistry {
         switch identity.family {
         case .m1: (ReferenceSensorKeys.m1Efficiency, ReferenceSensorKeys.m1Performance, ReferenceSensorKeys.m1Gpu)
         case .m2: (ReferenceSensorKeys.m2Efficiency, ReferenceSensorKeys.m2Performance, ReferenceSensorKeys.m2Gpu)
-        case .m3: (ReferenceSensorKeys.m3Efficiency,
-                   identity.chip == "Apple M3 Pro" ? ReferenceSensorKeys.m3ProPerformance : ReferenceSensorKeys.m3Performance,
-                   identity.chip == "Apple M3 Pro" ? ReferenceSensorKeys.m3ProGpu : ReferenceSensorKeys.m3Gpu)
+        case .m3 where identity.chip == "Apple M3 Pro":
+            (ReferenceSensorKeys.m3ProEfficiency, ReferenceSensorKeys.m3ProPerformance, ReferenceSensorKeys.m3ProGpu)
+        case .m3: (ReferenceSensorKeys.m3Efficiency, ReferenceSensorKeys.m3Performance, ReferenceSensorKeys.m3Gpu)
         case .m4: (ReferenceSensorKeys.m4Efficiency, ReferenceSensorKeys.m4Performance,
                    (identity.chip == "Apple M4" ? ReferenceSensorKeys.m4BaseGPU : ReferenceSensorKeys.m4ProMaxGPU) + ReferenceSensorKeys.m4Gpu)
         case .m5: (ReferenceSensorKeys.m5SuperCores, ReferenceSensorKeys.m5Performance, ReferenceSensorKeys.m5Gpu)
@@ -102,6 +105,7 @@ public enum DeviceRegistry {
         return .init(identity: identity, capabilities: cap, mappings: [], fanInterface: interface, failure: failure)
     }
     public static func failure(_ error: any Error, operation: String) -> HelperFailure {
+        if let failure = error as? HelperFailure { return failure }
         if let e = error as? SMCReadFailure { return e.failure }
         if case HardwareError.smc(let code) = error { return .init(kind: .smc, domain: "IOKit", code: Int(code), operation: operation) }
         return .init(kind: .metadata, domain: "Fandy", code: 0, operation: operation)
@@ -168,18 +172,28 @@ public enum DeviceRegistry {
         let groups = candidates(for: identity)
         // Resolve published groups once, allowing keys absent on this variant.
         // A selected member that later fails invalidates its whole group.
-        var samples: [String: DiscoveredSensor] = [:], invalidKeys: Set<String> = []
+        var samples: [String: DiscoveredSensor] = [:]
+        var invalidKeys: Set<String> = [], failedKeys: Set<String> = []
         let comfort: [(SensorRole, String)] = [(.trackpad,"Ts0P"),(.actuator,"Ts1P"),(.airflowLeft,"TaLP"),
             (.airflowTop,"TaTP"),(.airflowRight,"TaRF"),(.charger,"TCHP"),(.powerSupply,"TPSP"),(.wireless,"TW0P")]
         for key in Set(groups.efficiency + groups.performance + groups.gpu + comfort.map(\.1)) {
             do {
-                let sample = try read(key); samples[key] = sample
-                if sample.key != key || !SensorMapping.usableTemperature(sample) { invalidKeys.insert(key) }
+                let sample = try read(key)
+                if sample.key == key && SensorMapping.usableTemperature(sample) { samples[key] = sample }
+                else { invalidKeys.insert(key) }
             } catch where HardwareError.isMissingKey(error) {
                 // Source-table members absent on a variant are explicit startup omissions.
-            } catch { invalidKeys.insert(key) }
+            } catch { failedKeys.insert(key) }
         }
-        func present(_ keys: [String]) -> [String] { keys.filter { samples[$0].map(SensorMapping.usableTemperature) == true } }
+        func present(_ keys: [String]) -> [String] { keys.filter { samples[$0] != nil } }
+        func coverage(_ keys: [String]) -> ChipSensorDiscovery.Group {
+            let available = present(keys).count
+            let invalid = invalidKeys.intersection(keys).count, failed = failedKeys.intersection(keys).count
+            return .init(available: available, absent: keys.count - available - invalid - failed,
+                         invalid: invalid, failed: failed)
+        }
+        let discovery = ChipSensorDiscovery(efficiency: coverage(groups.efficiency),
+            performance: coverage(groups.performance), gpu: coverage(groups.gpu))
         let efficiency = present(groups.efficiency), performance = present(groups.performance), gpu = present(groups.gpu)
         let cpu = efficiency + performance
         var mappings: [SensorMapping] = []
@@ -190,9 +204,10 @@ public enum DeviceRegistry {
         }
         mapping(.cpuAverage, cpu); mapping(.cpuPeak, cpu, .maximum)
         mapping(.gpuAverage, gpu); mapping(.gpuPeak, gpu, .maximum)
-        for (role, key) in comfort where samples[key].map(SensorMapping.usableTemperature) == true { mapping(role, [key]) }
-        let chipSupported = !efficiency.isEmpty && !performance.isEmpty && !gpu.isEmpty &&
-            invalidKeys.isDisjoint(with: Set(groups.efficiency + groups.performance + groups.gpu))
+        for (role, key) in comfort where samples[key] != nil { mapping(role, [key]) }
+        let chipSupported = [discovery.efficiency, discovery.performance, discovery.gpu].allSatisfy {
+            $0.available > 0 && $0.invalid == 0 && $0.failed == 0
+        }
         let supportedComfort: Set<SensorRole> = [.trackpad,.actuator,.airflowLeft,.airflowTop,.airflowRight,.wireless]
         let evidence = mappings.map { mapping in
             let eligible = identity.supportedNotebook && ((SensorRole.safety.contains(mapping.role) || [.cpuAverage,.gpuAverage].contains(mapping.role)) ? chipSupported : supportedComfort.contains(mapping.role))
@@ -211,6 +226,7 @@ public enum DeviceRegistry {
             automaticRestoration: interface == nil ? .pending : .referenceSupported,
             manualTransaction: interface?.supportsTargets == true ? .referenceSupported : .pending, chipControl: .cpuGPU,
             evidence: interface == nil ? .unsupported : .referenceSupported)
-        return ResolvedDevice(identity: identity, capabilities: cap, mappings: mappings, fanInterface: interface, failure: device.failure)
+        return ResolvedDevice(identity: identity, capabilities: cap, mappings: mappings, fanInterface: interface,
+                              failure: device.failure, chipSensorDiscovery: discovery)
     }
 }

@@ -14,6 +14,8 @@ enum ReferenceSensorKeys {
     static let m3Gpu = ["Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A"]
     // One probe per performance group and GPU pair observed in iSMC's M3 Pro captures.
     // https://github.com/dkorunic/iSMC/blob/28a7cf18a32911de041bd14f97f0734417fa22eb/src/temp.txt
+    // The M3 Pro index uses Te05/Te0H/Te0S. Te0P remains readable when its paired probe parks.
+    static let m3ProEfficiency = ["Te05", "Te0H", "Te0P", "Te0S"]
     static let m3ProPerformance = ["Tp05", "Tp0D", "Tp0L", "Tp0S", "Tp0V", "Tp0b", "Tp0h", "Tp0n", "Tp17", "Tp1F", "Tp1J", "Tp1R"]
     static let m3ProGpu = ["Tg05", "Tg0D", "Tg0L", "Tg01", "Tg0V", "Tg0v", "Tg13", "Tg1B", "Tg1l"]
     static let m4Efficiency = ["Te05", "Te0S", "Te09", "Te0H"]

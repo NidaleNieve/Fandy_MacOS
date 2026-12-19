@@ -68,11 +68,30 @@ public struct FanMetadataReport: Codable, Sendable, Equatable {
     public var maximumRPM: Double?
     public init(id: Int) { self.id = id }
 }
+/// Startup coverage only. No temperatures, untrusted descriptions or sensor payloads.
+public struct ChipSensorDiscovery: Codable, Sendable, Equatable {
+    public struct Group: Codable, Sendable, Equatable {
+        public let available: Int
+        public let absent: Int
+        public let invalid: Int
+        public let failed: Int
+        public init(available: Int, absent: Int, invalid: Int, failed: Int) {
+            self.available = available; self.absent = absent; self.invalid = invalid; self.failed = failed
+        }
+    }
+    public let efficiency: Group
+    public let performance: Group
+    public let gpu: Group
+    public init(efficiency: Group, performance: Group, gpu: Group) {
+        self.efficiency = efficiency; self.performance = performance; self.gpu = gpu
+    }
+}
 public struct HelperDiagnosticReport: Codable, Sendable, Equatable {
     public var phase: String
     public var progressAt: Double
     public var failure: HelperFailure?
     public var fans: [FanMetadataReport]
+    public var chipSensorDiscovery: ChipSensorDiscovery?
     public var stalled: Bool? = nil
     public var resources: ProcessResourceSample? = nil
     public var work: [BackgroundWorkSample]? = nil

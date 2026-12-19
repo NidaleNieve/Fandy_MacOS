@@ -81,7 +81,13 @@ public final class SMCReader: @unchecked Sendable {
             }
             var input = request(key: key, command: 5)
             for index in 0..<4 { input[28 + index] = UInt8(truncatingIfNeeded: UInt32(info.size) >> (index * 8)) }
-            let output = try response(input, key: key, operation: "read_value")
+            // Metadata already proved this key exists. Losing the value is a read failure,
+            // even when IOKit returns the same not-found code used by metadata lookup.
+            let output: [UInt8]
+            do { output = try response(input, key: key, operation: "read_value") }
+            catch HardwareError.smc(let code) where UInt32(bitPattern: code) == 0xFAD00084 {
+                throw HelperFailure(kind: .smc, domain: "IOKit", code: Int(code), operation: "read_value", key: key)
+            }
             let bytes = Array(output[48..<(48 + info.size)])
             if key.hasPrefix("T") { metadata[key] = SMCDecoder.decode(type: info.type, bytes: bytes) == nil ? nil : info }
             return DiscoveredSensor(key: key, type: info.type, size: info.size, attributes: info.attributes, bytes: bytes,
@@ -134,7 +140,7 @@ public final class SMCReader: @unchecked Sendable {
 }
 public enum HardwareError: Error, LocalizedError {
     public static func isMissingKey(_ error: any Error) -> Bool {
-        if let failure = error as? SMCReadFailure { return failure.failure.code == 0x84 }
+        if let failure = error as? SMCReadFailure { return failure.failure.operation == "read_info" && failure.failure.code == 0x84 }
         if case HardwareError.smc(let code) = error { return UInt32(bitPattern: code) == 0xFAD00084 }
         return false
     }

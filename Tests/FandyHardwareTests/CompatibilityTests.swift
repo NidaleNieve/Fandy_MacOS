@@ -903,3 +903,33 @@ func everyNotebookUsesProductionPacketDiscovery(_ model: String) throws {
     }
     #expect(io.writes.count == 2)
 }
+
+@Test(arguments: ["Mac15,6", "Mac15,7"])
+func m3ProIndexedEfficiencyProbeContributesToPeakAndGPUIsMandatory(_ model: String) throws {
+    let fixture = CompatibilitySMC(model: model, chip: "Apple M3 Pro")
+    fixture.values = fixture.values.filter { !$0.key.hasPrefix("T") }
+    for key in ["Te05", "Te0P", "Te0S", "Tp05", "Tp1J", "Tf14"] { fixture.put(key, 40, "flt ") }
+    fixture.put("Te0H", 79, "flt ")
+    fixture.put("Te0L", 98, "flt ") // Other M3 variants.
+    let idle = DeviceRegistry.resolve(identity: fixture.identity, read: fixture.read)
+    #expect(!idle.capabilities.permits(BuiltInProfiles.systemPlus))
+    #expect(idle.capabilities.permits(BuiltInProfiles.maximum))
+    fixture.put("Tg05", 55, "flt ")
+    fixture.put("Tg0v", 52, "flt ")
+    let reader = SMCReader(transport: fixture, clock: { fixture.now })
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: reader.read)
+    let caps = try DeviceRegistry.validate(report: DeviceRegistry.report(device: device),
+        capabilities: device.capabilities, identity: fixture.identity)
+    #expect(caps.permits(BuiltInProfiles.systemPlus))
+    let sampler = try HardwareSnapshotReader(device: device, reader: reader, clock: { fixture.now })
+    let active = try sampler.snapshot()
+    #expect(try active.value(.cpuPeak, now: fixture.now) == 79)
+    #expect(try active.value(.gpuPeak, now: fixture.now) == 55)
+    fixture.values.removeValue(forKey: "Tg05")
+    let dropout = try sampler.snapshot()
+    #expect(throws: ControlError.sensorUnavailable(.gpuPeak)) {
+        try dropout.validate(now: fixture.now, required: SensorRole.safety)
+    }
+    try dropout.validateFans(now: fixture.now)
+    #expect(fixture.writes.isEmpty)
+}
