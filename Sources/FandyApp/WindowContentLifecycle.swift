@@ -47,7 +47,7 @@ import FandyCore
 
 /// Small editor values survive closing without retaining views, graphs or images.
 @MainActor @Observable final class EditorPresentationState {
-    enum Tab: String, CaseIterable { case curves = "Fan Curves", schedule = "Schedule", pauses = "Pause Schedule", activation = "When Activated" }
+    enum Tab: String, CaseIterable { case curves = "Fan Curves", schedule = "Schedule", activation = "When Activated" }
     var tab = Tab.curves
     var chipExpanded = true
     var chassisExpanded = true

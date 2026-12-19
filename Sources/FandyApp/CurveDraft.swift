@@ -35,7 +35,20 @@ struct CurveDraft {
         curve.points[index].temperature = temperature; curve.points[index].percent = percent
         return validated()
     }
-    mutating func move(temperature: Double, percent: Double, in range: ClosedRange<Double>) -> FanCurve? {
+    mutating func drag(from origin: CurvePoint, translation: CGSize, plot: CGSize, in range: ClosedRange<Double>) -> FanCurve? {
+        guard let index = selectedIndex, origin.id == selectedID, plot.width > 0, plot.height > 0,
+              translation.width.isFinite, translation.height.isFinite else { return nil }
+        if hypot(translation.width, translation.height) < 3 {
+            guard curve.points[index] != origin else { return nil }
+            curve.points[index] = origin
+            refreshFields()
+            return validated()
+        }
+        let t = origin.temperature + translation.width / plot.width * (range.upperBound - range.lowerBound)
+        let y = origin.percent - translation.height / plot.height * 100
+        return move(temperature: t, percent: y, in: range, origin: origin)
+    }
+    mutating func move(temperature: Double, percent: Double, in range: ClosedRange<Double>, origin: CurvePoint? = nil) -> FanCurve? {
         guard let index = selectedIndex, temperature.isFinite, percent.isFinite,
               range.lowerBound.isFinite, range.upperBound.isFinite else { return nil }
         let previous = index > 0 ? curve.points[index - 1] : nil
@@ -50,8 +63,11 @@ struct CurveDraft {
         let upper = next.map { $0.temperature - spacing } ?? min(125, range.upperBound)
         let lowPercent = previous?.percent ?? 0, highPercent = next?.percent ?? 100
         guard lower <= upper, lowPercent <= highPercent else { return nil }
-        curve.points[index].temperature = min(upper, max(lower, (temperature * 10).rounded() / 10))
-        curve.points[index].percent = min(highPercent, max(lowPercent, percent.rounded()))
+        let start = origin ?? curve.points[index]
+        let x = temperature == start.temperature ? temperature : (temperature * 10).rounded() / 10
+        let y = percent == start.percent ? percent : percent.rounded()
+        curve.points[index].temperature = min(upper, max(lower, x))
+        curve.points[index].percent = min(highPercent, max(lowPercent, y))
         refreshFields()
         return validated()
     }

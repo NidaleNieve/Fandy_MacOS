@@ -6,7 +6,6 @@ import FandyCore
 import FandyHardware
 
 enum ProfileEditorPresentation {
-    static let responseHelp = "Lower values smooth brief temperature changes and increase fan speed more gradually."
     static let idleHelp = "Returns fan control to macOS when this profile requests no cooling; resumes when demand returns."
     static let idleTimingHelp = "Releases after 15 seconds of zero demand; resumes after at least 5% demand persists for three seconds. A positive minimum airflow prevents release. macOS may run or stop the fans independently."
     static func responseValue(_ profile: Profile) -> String { "\(Int((profile.fanResponse * 100).rounded()))%" }
@@ -15,6 +14,14 @@ enum ProfileEditorPresentation {
     }
     static func showsAirflowNote(input: CurveInput, simulation: Bool, topName: String) -> Bool {
         input == .airflow && !simulation && topName == "Top proximity"
+    }
+}
+
+extension AppModel {
+    func resetFanResponse() {
+        guard var profile = edited, !profile.protected else { return }
+        profile.fanResponse = BuiltInProfiles.all.first { $0.id == profile.id }?.fanResponse ?? 1
+        update(profile)
     }
 }
 
@@ -77,36 +84,44 @@ private struct ProfileSidebarPanel: View {
             Divider()
             HStack(spacing: 6) {
                 Button { model.create() } label: { Image(systemName: "plus").frame(width: 16, height: 16) }.help("Create profile").accessibilityLabel("Create profile")
-                Button { model.duplicate() } label: { Image(systemName: "square.on.square").frame(width: 16, height: 16) }.disabled(model.edited == nil).help("Duplicate profile").accessibilityLabel("Duplicate profile")
-                Button { model.delete() } label: { Image(systemName: "minus").frame(width: 16, height: 16) }.disabled(model.edited?.bundled != false).help("Delete profile").accessibilityLabel("Delete profile")
+                Spacer(minLength: 0)
                 Menu {
+                    if let profile = model.edited {
+                        Button("Rename…", systemImage: "pencil") { model.requestRename(profile.id) }
+                            .disabled(profile.protected).accessibilityIdentifier("profile.rename")
+                        Button("Duplicate", systemImage: "square.on.square") { model.duplicate(profile.id) }
+                        if !profile.bundled {
+                            Button("Move Up", systemImage: "arrow.up") { model.move(-1) }.disabled(!model.canMove(-1))
+                            Button("Move Down", systemImage: "arrow.down") { model.move(1) }.disabled(!model.canMove(1))
+                        }
+                        Divider()
+                    }
                     Button("Import Profiles…", action: importFile)
                     Button("Export Selected Profile…", action: exportFile).disabled(model.edited == nil)
-                } label: { Image(systemName: "ellipsis.circle") }.help("Profile files")
-                Spacer(minLength: 0)
+                    if let profile = model.edited, !profile.protected {
+                        Divider()
+                        if profile.bundled {
+                            Button("Reset to Default") { model.reset() }
+                        } else {
+                            Button("Remove", systemImage: "trash", role: .destructive) { model.delete(profile.id) }
+                        }
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .accessibilityLabel("Profile actions")
             }.buttonStyle(.bordered).controlSize(.small).padding(10)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .controlBackgroundColor)).disabled(model.savingCollection)
     }
 }
 private struct ProfileWorkspace: View {
-    @State private var showingSchedule = false
     @Bindable var model: AppModel
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                HStack {
-                    Spacer()
-                    Button("See Schedule", systemImage: "calendar") { showingSchedule = true }
-                        .controlSize(.small).accessibilityIdentifier("schedule.overview")
-                }.padding(.horizontal, 16).padding(.top, 10)
-                ProfileDetail(model: model).frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            }.frame(minWidth: 0, maxWidth: .infinity)
+            ProfileDetail(model: model).frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             ScrollView { SensorStatus(model: model).padding(14).frame(maxWidth: .infinity, alignment: .leading) }
                 .scrollIndicators(.hidden)
                 .frame(width: 205)
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity).disabled(model.savingCollection)
-        .sheet(isPresented: $showingSchedule) { WeeklyScheduleOverview(model: model) }
     }
 }
 private struct ProfileDetail: View {
@@ -124,16 +139,15 @@ private struct ProfileDetail: View {
         if let profile = model.edited {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(profile.name).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                    Button { model.requestRename(profile.id) } label: { Label("Rename", systemImage: "pencil") }
-                        .disabled(profile.protected).help(profile.protected ? "System and Max cannot be renamed" : "Rename profile")
-                        .accessibilityIdentifier("profile.rename")
+                    Text(profile.name).font(.title3.weight(.semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Toggle("Show in menu bar", isOn: Binding(get: { profile.showInMenuBar }, set: { value in
+                        var next = profile; next.showInMenuBar = value; model.update(next)
+                    })).accessibilityIdentifier("profile.menu-visibility").controlSize(.small).fixedSize()
                     Button(model.isSelected(profile.id) ? "Active" : "Use Profile") { model.select(profile.id) }
                         .disabled(model.isSelected(profile.id) || !model.canActivate(profile))
+                        .buttonStyle(.borderedProminent)
                 }
-                Toggle("Show in menu bar", isOn: Binding(get: { profile.showInMenuBar }, set: { value in
-                    var next = profile; next.showInMenuBar = value; model.update(next)
-                })).accessibilityIdentifier("profile.menu-visibility")
                 ViewThatFits(in: .horizontal) {
                     Picker("Profile section", selection: Binding(get: { tab }, set: { model.editorPresentation.tab = $0 })) {
                         ForEach(EditorPresentationState.Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -148,7 +162,6 @@ private struct ProfileDetail: View {
                         switch tab {
                         case .curves: fanControls(profile)
                         case .schedule: ScheduleEditor(model: model, profile: profile).id(profile.id)
-                        case .pauses: PauseScheduleEditor(model: model, profile: profile).id(profile.id)
                         case .activation: ActivationDefaultsEditor(model: model, profile: profile).id(profile.id)
                         }
                         if let reason = model.activationConditionNote(profile) { Text(reason).font(.caption).foregroundStyle(.secondary) }
@@ -202,11 +215,9 @@ private struct ProfileDetail: View {
                 Text("\(Int(profile.floor))%").monospacedDigit().frame(width: 40)
                 Button("Reset", systemImage: "arrow.counterclockwise") {
                     var next = profile; next.floor = BuiltInProfiles.all.first { $0.id == profile.id }?.floor ?? 0; model.update(next)
-                }.help("Reset minimum airflow").controlSize(.small)
+                }.labelStyle(.iconOnly).accessibilityLabel("Reset minimum airflow").buttonStyle(.borderless)
             }
-            Text("0% uses each fan’s minimum RPM. Apple auto at idle can release control instead.").font(.caption).foregroundStyle(.secondary)
             Toggle("Use Apple auto at idle", isOn: Binding(get: { profile.automaticAtIdle }, set: { var next = profile; next.automaticAtIdle = $0; model.update(next) }))
-            Text(ProfileEditorPresentation.idleHelp).font(.caption).foregroundStyle(.secondary)
                 .help(ProfileEditorPresentation.idleTimingHelp)
             HStack {
                 Text("Fan response")
@@ -217,10 +228,9 @@ private struct ProfileDetail: View {
                     .accessibilityIdentifier("profile.fan-response")
                 Text("Fast").font(.caption).foregroundStyle(.secondary)
                 Button("Reset", systemImage: "arrow.counterclockwise") {
-                    var next = profile; next.fanResponse = profile.id == "school" ? 0 : 1; model.update(next)
-                }.controlSize(.small)
+                    model.resetFanResponse()
+                }.labelStyle(.iconOnly).accessibilityLabel("Reset fan response").buttonStyle(.borderless)
             }
-            Text(ProfileEditorPresentation.responseHelp).font(.caption).foregroundStyle(.secondary)
             Text(ProfileEditorPresentation.responseSummary(profile)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
             Divider()
             TemperatureTargetEditor(model: model, profile: profile)
@@ -232,14 +242,6 @@ private struct ProfileDetail: View {
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("profile.shadow-demand")
             }
             if let reason = model.eligibility(profile).reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
-        }
-        HStack {
-            if profile.bundled && !profile.protected { Button("Reset to Default") { model.reset() } }
-            if !profile.bundled {
-                Button { model.move(-1) } label: { Image(systemName: "arrow.up") }.disabled(!model.canMove(-1)).help("Move profile up")
-                Button { model.move(1) } label: { Image(systemName: "arrow.down") }.disabled(!model.canMove(1)).help("Move profile down")
-            }
-            Spacer()
         }
     }
 }
@@ -264,7 +266,7 @@ struct CurveSection: View {
                     Toggle(input.label, isOn: Binding(get: { curve.enabled }, set: { var next = curve; next.enabled = $0; commit(next) }))
                 }
                 Spacer()
-                Button("Reset Curve") { resetCurve() }.font(.caption)
+                Button("Reset Curve", systemImage: "arrow.counterclockwise") { resetCurve() }.buttonStyle(.borderless).controlSize(.small)
             }
             CurveEditor(curve: curve, presentation: model.editorPresentation, draftKey: profile.id + ":" + input.rawValue, request: CurveRequestPreview(floor: profile.floor, target: profile.targetTemperature), resetRevision: resetRevision, currentTemperature: model.curveTemperature(curve, profile: profile), onBegin: { model.beginEditGroup() }, onEnd: { model.endEditGroup() }, onChange: { commit($0) }).id(profile.id + input.rawValue).disabled(!curve.enabled)
         }

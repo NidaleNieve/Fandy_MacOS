@@ -3,26 +3,47 @@ import AppKit
 import FandyCore
 
 struct ScheduleEditor: View {
+    static func displayTime(_ minute: Int, use24HourTime: Bool) -> String {
+        guard !use24HourTime else { return ScheduleEngine.time(minute) }
+        let hour = minute / 60 % 24
+        let minutes = String(format: "%02d", minute % 60)
+        return "\(hour % 12 == 0 ? 12 : hour % 12):\(minutes) \(hour < 12 ? "AM" : "PM")"
+    }
     @Bindable var model: AppModel
     let profile: Profile
     @State private var day = 1
     @State private var start = "08:30"
     @State private var end = "16:30"
     @State private var importing = false
+    @State private var showingSchedule = false
     @State private var editing: WeeklyPeriod?
     @State private var pendingPeriods: [WeeklyPeriod]?
     @State private var pendingPauses: [SchedulePause] = []
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Button("See Schedule", systemImage: "calendar") { showingSchedule = true }
+                        .accessibilityIdentifier("schedule.overview")
+                    Spacer()
+                    Button("Import Schedule from Text…") { importing = true }
+                }.buttonStyle(.borderless).controlSize(.small)
+                Divider()
+                HStack {
+                    Picker("Day", selection: $day) { ForEach(1...7, id: \.self) { Text(ScheduleTextImport.days[$0 - 1]).tag($0) } }.labelsHidden().frame(width: 130)
+                    TextField("Start HH:mm", text: $start).frame(width: 70)
+                    Text("–")
+                    TextField("End HH:mm", text: $end).frame(width: 70)
+                    Spacer()
+                    Button("Add") { add() }
+                }
                 ForEach(1...7, id: \.self) { weekday in
                     let rows = dayRows(weekday)
-                    VStack(alignment: .leading, spacing: 4) {
+                    if !rows.isEmpty {
                         Text(ScheduleTextImport.days[weekday - 1]).font(.subheadline).bold()
-                        if rows.isEmpty { Text("No scheduled activation").font(.caption).foregroundStyle(.secondary) }
                         ForEach(rows, id: \.id) { row in
                             HStack {
-                                Toggle("\(ScheduleEngine.time(row.start))–\(ScheduleEngine.time(row.end))\(row.spill ? " · from previous day" : "")", isOn: Binding(get: { row.period.enabled }, set: { value in
+                                Toggle("\(Self.displayTime(row.start, use24HourTime: model.automation.preferences.use24HourTime))–\(Self.displayTime(row.end, use24HourTime: model.automation.preferences.use24HourTime))\(row.spill ? " · from previous day" : "")", isOn: Binding(get: { row.period.enabled }, set: { value in
                                     var incoming = row.period; incoming.enabled = value
                                     if value { model.reviewPeriods([incoming]) }
                                     else { var config = model.automation; if let index = config.periods.firstIndex(where: { $0.id == incoming.id }) { config.periods[index] = incoming }; model.setAutomation(config) }
@@ -34,19 +55,13 @@ struct ScheduleEditor: View {
                         }
                     }
                 }
-                HStack {
-                    Picker("Day", selection: $day) { ForEach(1...7, id: \.self) { Text(ScheduleTextImport.days[$0 - 1]).tag($0) } }.labelsHidden().frame(width: 130)
-                    TextField("Start HH:mm", text: $start).frame(width: 70)
-                    Text("–")
-                    TextField("End HH:mm", text: $end).frame(width: 70)
-                    Button("Add") { add() }
-                }
-                Button("Import Schedule from Text…") { importing = true }
                 Divider()
-                Label("Temporary overrides take priority. Scheduled periods return to your remembered default when they finish.", systemImage: "info.circle")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }.padding(.top, 8)
+                DisclosureGroup("Pause Schedule") {
+                    PauseScheduleEditor(model: model, profile: profile).padding(.top, 8)
+                }
+            }
         }.accessibilityIdentifier("profile.schedule")
+        .sheet(isPresented: $showingSchedule) { WeeklyScheduleOverview(model: model) }
         .sheet(isPresented: $importing, onDismiss: finishPendingReview) {
             ScheduleTextSheet(model: model, onImport: { periods, pauses in pendingPeriods = periods; pendingPauses = pauses })
         }
@@ -153,7 +168,7 @@ struct ScheduleConflictSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Schedule Conflicts").font(.headline)
             if let review = model.scheduleReview, let incoming = review.remaining.first {
-                Text("Adding \(name(incoming.profileID)) · \(ScheduleTextImport.days[incoming.weekday - 1]) \(ScheduleEngine.time(incoming.startMinute))–\(ScheduleEngine.time(incoming.endMinute))")
+                Text("Adding \(name(incoming.profileID)) · \(ScheduleTextImport.days[incoming.weekday - 1]) \(time(incoming.startMinute))–\(time(incoming.endMinute))")
                 Text("Override shortens the existing range. Skip leaves it unchanged and skips this incoming range.").font(.caption).foregroundStyle(.secondary)
                 ScrollView {
                     ForEach(review.conflict) { conflict in
@@ -162,10 +177,7 @@ struct ScheduleConflictSheet: View {
                             ForEach(Array(conflict.overlaps.enumerated()), id: \.offset) { _, segment in
                                 Text(overlapDescription(segment)).font(.caption)
                             }
-                            HStack {
-                                Button("Skip") { model.resolveScheduleConflict(override: false) }
-                                Button("Override") { model.overrideScheduleConflict(conflict.id) }
-                            }
+                            Button("Override") { model.overrideScheduleConflict(conflict.id) }
                         }.padding(.vertical, 8)
                         Divider()
                     }
@@ -173,17 +185,21 @@ struct ScheduleConflictSheet: View {
                 HStack {
                     Button("Cancel Import") { model.scheduleReview = nil }
                     Spacer()
+                    Button("Skip") { model.resolveScheduleConflict(override: false) }
                     Button("Skip All") { model.resolveScheduleConflict(override: false, all: true) }
                     Button("Override All") { model.resolveScheduleConflict(override: true, all: true) }
                 }
             }
         }.padding(20).frame(width: 540, height: 400)
     }
+    private func time(_ minute: Int) -> String {
+        ScheduleEditor.displayTime(minute, use24HourTime: model.automation.preferences.use24HourTime)
+    }
     private func overlapDescription(_ segment: WeekSegment) -> String {
         let firstDay = segment.start / 1440, lastDay = (segment.end - 1) / 1440
-        let endTime = segment.end % 1440 == 0 ? "24:00" : ScheduleEngine.time(segment.end % 1440)
+        let endTime = time(segment.end % 1440 == 0 ? 1440 : segment.end % 1440)
         let endDay = firstDay == lastDay ? "" : ScheduleTextImport.days[lastDay] + " "
-        return "\(ScheduleTextImport.days[firstDay]) · \(ScheduleEngine.time(segment.start % 1440))–\(endDay)\(endTime)"
+        return "\(ScheduleTextImport.days[firstDay]) · \(time(segment.start % 1440))–\(endDay)\(endTime)"
     }
     private func name(_ id: String) -> String {
         (model.profiles + (model.scheduleReview?.addedProfiles ?? [])).first { $0.id == id }?.name ?? "Profile"

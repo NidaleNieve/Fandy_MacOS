@@ -13,7 +13,7 @@ struct CurveEditor: View {
     let presentation: EditorPresentationState?
     let draftKey: String
     @State private var editor: CurveDraft
-    @State private var dragging: UUID?
+    @State private var dragging: CurvePoint?
     @State private var dragRange: ClosedRange<Double>?
     init(curve: FanCurve, presentation: EditorPresentationState? = nil, draftKey: String = "", request: CurveRequestPreview = .init(), resetRevision: UInt64 = 0, currentTemperature: Double? = nil, onBegin: @escaping () -> Void = {}, onEnd: @escaping () -> Void = {}, onChange: @escaping (FanCurve) -> Void) {
         self.currentTemperature = currentTemperature; self.onBegin = onBegin; self.onEnd = onEnd;
@@ -86,12 +86,10 @@ struct CurveEditor: View {
                 .gesture(DragGesture(minimumDistance: 0).onChanged { value in
                     if dragging == nil {
                         let nearest = editor.curve.points.min { distance(coordinate($0,plot:plot),value.startLocation) < distance(coordinate($1,plot:plot),value.startLocation) }
-                        if let nearest, distance(coordinate(nearest,plot:plot),value.startLocation) < 16 { onBegin(); dragging = nearest.id; dragRange = range; editor.select(nearest.id) }
+                        if let nearest, distance(coordinate(nearest,plot:plot),value.startLocation) < 16 { onBegin(); dragging = nearest; dragRange = range; editor.select(nearest.id) }
                     }
-                    guard dragging != nil else { return }
-                    let temperature = range.lowerBound + (value.location.x - plot.minX) / plot.width * (range.upperBound - range.lowerBound)
-                    let percent = (plot.maxY - value.location.y) / plot.height * 100
-                    publish(editor.move(temperature: temperature, percent: percent, in: range))
+                    guard let origin = dragging else { return }
+                    publish(editor.drag(from: origin, translation: value.translation, plot: plot.size, in: range))
                 }.onEnded { _ in if dragging != nil { onEnd() }; dragging = nil; dragRange = nil })
                 .focusable()
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
@@ -109,7 +107,7 @@ struct CurveEditor: View {
                 .accessibilityIdentifier("curve.\(curve.input.rawValue).graph")
             }.frame(height: 170)
             if request.hasOverlay(for: curve.input) {
-                Text("Dashed: curve + minimum airflow\(request.target?.input == curve.input ? " + temperature target" : ""). Other inputs and chip safety may request more.")
+                Text("Dashed: curve + minimum airflow\(request.target?.input == curve.input ? " + temperature target" : "").")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
@@ -125,11 +123,11 @@ struct CurveEditor: View {
                     }
                 }.labelsHidden().frame(maxWidth: 175).accessibilityLabel("Curve point")
                 Spacer(minLength: 0)
-                TextField("Temperature", text: $editor.temperatureText).frame(width: 60).disabled(editor.selectedID == nil)
+                TextField("", text: $editor.temperatureText).frame(width: 60).disabled(editor.selectedID == nil)
                     .onSubmit { publish(editor.applyNumbers()) }.accessibilityLabel("Point temperature in Celsius")
                     .accessibilityIdentifier("curve.\(curve.input.rawValue).temperature")
                 Text("°C").foregroundStyle(.secondary)
-                TextField("Fan speed", text: $editor.percentText).frame(width: 50).disabled(editor.selectedID == nil)
+                TextField("", text: $editor.percentText).frame(width: 50).disabled(editor.selectedID == nil)
                     .onSubmit { publish(editor.applyNumbers()) }.accessibilityLabel("Point fan percentage")
                     .accessibilityIdentifier("curve.\(curve.input.rawValue).percent")
                 Text("%").foregroundStyle(.secondary)
