@@ -30,7 +30,7 @@ import FandyCore
                 else if let error = self.installError { throw error }
             }, pause: {
                 self.elapsed += $0
-                if self.status == .notRegistered { self.status = self.afterDelay }
+                if self.events.last == "register", self.status == .notRegistered { self.status = self.afterDelay }
             })
     }
 }
@@ -104,4 +104,53 @@ import FandyCore
             disconnect: {}, install: { Issue.record("Unexpected install after approval became required") },
             pause: { _ in })
     }
+}
+
+@MainActor @Test func helperReplacementRequiresStableRegistrationAfterRemoval() async throws {
+    var status = SMAppService.Status.enabled
+    var registrations = 0
+    var releases = 0
+    var removals = 0
+    var elapsed = Duration.zero
+    try await HelperManager.replaceRegistration(allowUnavailable: false, bootstrapFailed: false,
+        status: { status }, restore: { releases += 1 },
+        unregister: { removals += 1; status = .notRegistered },
+        disconnect: {},
+        install: { registrations += 1; status = .enabled },
+        pause: { duration in
+            elapsed += duration
+            if registrations == 1 { status = .notRegistered }
+        })
+    #expect(registrations == 2 && releases == 1 && removals == 1)
+    #expect(elapsed >= .seconds(1) && elapsed <= .seconds(3))
+    #expect(status == .enabled)
+}
+
+@MainActor @Test func helperReplacementReconcilesAlreadyRegisteredWithPublishedState() async throws {
+    let service = ReplacementFixture()
+    service.recovered = true
+    service.installError = NSError(domain: SMAppServiceErrorDomain, code: Int(kSMErrorAlreadyRegistered))
+    try await service.replace()
+    #expect(service.events == ["handback", "remove", "disconnect", "register", "register"])
+    #expect(service.status == .enabled)
+}
+
+@MainActor @Test func helperReplacementDoesNotRetryWhenApprovalChangesAfterSuccess() async throws {
+    var status = SMAppService.Status.enabled
+    var registrations = 0
+    try await HelperManager.replaceRegistration(allowUnavailable: false, bootstrapFailed: false,
+        status: { status }, restore: {}, unregister: { status = .notRegistered },
+        disconnect: {}, install: { registrations += 1; status = .enabled },
+        pause: { _ in if registrations > 0 { status = .requiresApproval } })
+    #expect(status == .requiresApproval && registrations == 1)
+}
+
+@MainActor @Test func helperReplacementConfirmsRemovalBeforeRegistering() async throws {
+    var status = SMAppService.Status.enabled
+    var registrations = 0
+    try await HelperManager.replaceRegistration(allowUnavailable: false, bootstrapFailed: false,
+        status: { status }, restore: {}, unregister: { status = .notRegistered },
+        disconnect: {}, install: { registrations += 1 },
+        pause: { _ in status = .requiresApproval })
+    #expect(status == .requiresApproval && registrations == 0)
 }

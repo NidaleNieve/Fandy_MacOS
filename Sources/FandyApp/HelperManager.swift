@@ -140,25 +140,30 @@ import FandyHardware
             try install()
             return
         }
-        // Only this replacement owns a confirmed removal. Allow time for registration
-        // to publish, then retry once without repeating handback or removal.
+        // Service Management may still be publishing the removal. Confirm it
+        // persisted and no approval is pending before registering again.
+        try await pause(.milliseconds(400))
         for attempt in 0...1 {
             try Task.checkCancellation()
-            do { try install() }
-            catch let error as NSError where attempt == 0 && error.domain == SMAppServiceErrorDomain &&
-                error.code == Int(kSMErrorServiceUnavailable) { }
-            var observed = status()
-            if observed == .notRegistered {
-                try await pause(.seconds(1))
-                observed = status()
-            }
-            switch observed {
+            switch status() {
             case .enabled, .requiresApproval: return
-            case .notRegistered: continue
+            case .notRegistered: break
+            default: throw ControlError.helperUnavailable
+            }
+            do { try install() }
+            catch let error as NSError where error.domain == SMAppServiceErrorDomain &&
+                (error.code == Int(kSMErrorAlreadyRegistered) ||
+                 (attempt == 0 && error.code == Int(kSMErrorServiceUnavailable))) { }
+            // An immediate enabled result can be superseded by the earlier
+            // removal. Only retry registration, never repeat the handback.
+            switch status() {
+            case .enabled, .notRegistered: try await pause(.seconds(1))
+            case .requiresApproval: return
             default: throw ControlError.helperUnavailable
             }
         }
-        throw ControlError.helperUnavailable
+        let final = status()
+        guard final == .enabled || final == .requiresApproval else { throw ControlError.helperUnavailable }
     }
     private static func unregister(service: SMAppService) async throws {
         // Bridge the documented completion API on the main actor. macOS 15's SDK
