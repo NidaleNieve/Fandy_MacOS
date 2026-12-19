@@ -163,3 +163,89 @@ private actor WakeDelayedClient: PrivilegedFanClient {
     await model.prepareForTermination()
     #expect(records() > slept)
 }
+
+@MainActor @Test func recoverySystemDuringWakeFinishesWithoutResumingPreviousProfile() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = WakeDelayedClient()
+    let caps = HardwareCapabilities(model: "Injected", stage: .qualifiedControl,
+        topology: .verified, automaticRestoration: .verified, manualTransaction: .verified)
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false,
+        client: client, capabilities: caps, helperAvailable: { true }, clock: { 10 })
+    await model.tick(); model.select("max"); await model.tick()
+    #expect(model.isSelected("max"))
+    await model.systemWillSleep()
+    await client.deferStatus()
+    let wake = Task { await model.systemDidWake() }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while !(await client.waiting()) && ContinuousClock.now < deadline { await Task.yield() }
+    #expect(await client.waiting())
+    model.select("system")
+    try await client.release()
+    await wake.value
+    for _ in 0..<3 { await model.tick() }
+    #expect(model.powerLifecycle == .awake)
+    #expect(model.isSelected("system") && model.ownership == .appleObserved)
+    await model.prepareForTermination()
+}
+
+@MainActor @Test func recoveryScheduleEndingInSleepDoesNotTurnLimitedDefaultIntoForever() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let clock = WakeClock()
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true, wallClock: { clock.date() })
+    model.select("max"); await model.tick()
+    var rule = ProfileActivationDefault(); rule.kind = .duration; rule.seconds = 60
+    model.setActivationDefault(rule, profileID: "max")
+    let date = clock.date()
+    let parts = Calendar.current.dateComponents([.weekday, .hour, .minute], from: date)
+    let minute = try #require(parts.hour) * 60 + (try #require(parts.minute))
+    let weekday = ((try #require(parts.weekday)) + 5) % 7 + 1
+    model.automation.periods = [.init(profileID: "school", weekday: weekday, startMinute: minute, endMinute: (minute + 10) % 1440)]
+    for _ in 0..<9 { await model.tick() }
+    #expect(model.machine.selected.id == "school")
+    await model.systemWillSleep(); clock.advance(1200); await model.systemDidWake()
+    for _ in 0..<3 { await model.tick() }
+    #expect(model.isSelected("system"))
+    model.stop()
+}
+
+@MainActor @Test func recoverySystemWhileSuspendedCancelsOldWakeSelection() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    model.select("max"); await model.tick()
+    #expect(model.isSelected("max"))
+    await model.systemWillSleep()
+    model.select("system")
+    await model.systemDidWake()
+    #expect(model.machine.selected.id == "system")
+    await model.prepareForTermination()
+}
+
+@MainActor @Test func recoverySecondSleepOwnsTheLifecycleAfterRevokingADelayedWake() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = WakeDelayedClient()
+    let caps = HardwareCapabilities(model: "Injected", stage: .qualifiedControl,
+        topology: .verified, automaticRestoration: .verified, manualTransaction: .verified)
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false,
+        client: client, capabilities: caps, helperAvailable: { true }, clock: { 10 })
+    await model.tick(); model.select("max"); await model.tick()
+    #expect(model.isSelected("max"))
+    await model.systemWillSleep()
+    await client.deferStatus()
+    let wake = Task { await model.systemDidWake() }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while !(await client.waiting()) && ContinuousClock.now < deadline { await Task.yield() }
+    try #require(await client.waiting())
+    await model.systemWillSleep()
+    let suspendedGeneration = model.machine.generation
+    try await client.release()
+    await wake.value
+    #expect(model.powerLifecycle == .suspended)
+    #expect(model.machine.generation == suspendedGeneration && model.machine.selected.id == "system")
+    await model.systemDidWake()
+    #expect(model.powerLifecycle == .awake && model.machine.selected.id == "max")
+    await model.prepareForTermination()
+}

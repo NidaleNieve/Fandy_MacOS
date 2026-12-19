@@ -29,10 +29,11 @@ public struct ProfileStore: Sendable {
             guard (attributes[.size] as? NSNumber)?.intValue ?? Int.max <= 1_048_576 else { throw ControlError.malformedMessage }
             let data = try Self.readBounded(url)
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], [1, 2].contains(object["version"] as? Int ?? 0),
-                  let entries = object["profiles"] as? [[String: Any]], entries.count <= 128 else { throw ControlError.malformedMessage }
+                  let entries = object["profiles"] as? [Any], entries.count <= 128 else { throw ControlError.malformedMessage }
             var profiles: [Profile] = [], issues: [String] = [], ids = Set<String>()
             for entry in entries {
                 do {
+                    guard let entry = entry as? [String: Any] else { throw ControlError.malformedMessage }
                     let bytes = try JSONSerialization.data(withJSONObject: entry)
                     var profile = try JSONDecoder().decode(Profile.self, from: bytes)
                     profile.bundled = BuiltInProfiles.all.contains { $0.id == profile.id }
@@ -52,6 +53,7 @@ public struct ProfileStore: Sendable {
             var automation = AutomationConfiguration()
             if let stored = object["automation"] {
                 do {
+                    guard let stored = stored as? [String: Any] else { throw ControlError.malformedMessage }
                     automation = try JSONDecoder().decode(AutomationConfiguration.self, from: JSONSerialization.data(withJSONObject: stored))
                     try automation.validate(profileIDs: Set(profiles.map(\.id)))
                 } catch { automation = .init(); issues.append("Damaged automation settings excluded; schedules disabled.") }
