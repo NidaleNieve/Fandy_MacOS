@@ -120,7 +120,7 @@ import ServiceManagement
         if let wakeObserver { powerCenter.removeObserver(wakeObserver) }
         sleepObserver = nil; wakeObserver = nil
     }
-    init(storeURL: URL? = nil, autoStart: Bool = true, simulation: Bool = false,
+    init(storeURL: URL? = nil, autoStart: Bool = true, simulation: Bool = false, startInSystem: Bool = false,
          provider: (any TemperatureSensorProvider)? = nil, client: (any PrivilegedFanClient)? = nil,
          capabilities: HardwareCapabilities? = nil, helperAvailable: (@MainActor () -> Bool)? = nil,
          helperRegistrationStatus: (@MainActor () -> SMAppService.Status)? = nil,
@@ -146,6 +146,8 @@ import ServiceManagement
         diagnostics = try? RotatingDiagnostics(directory: (storeURL?.deletingLastPathComponent() ?? root.appendingPathComponent("Fandy")).appendingPathComponent("logs"))
         let loaded = store.load(); profiles = loaded.profiles; issues = loaded.issues; automation = loaded.automation
         defaultResumeBlocked = !issues.isEmpty
+        // A one-launch System override leaves the saved default and automation intact.
+        if startInSystem { manualIntent = ActivationIntent(profileID: BuiltInProfiles.system.id) }
         helperSetupStatus = autoreleasepool { self.helperRegistrationStatus() }
         helperSetupInitializing = autoStart && !simulation
         // Start in System before resolving saved preferences.

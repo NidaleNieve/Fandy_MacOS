@@ -65,14 +65,14 @@ struct ScheduleEditor: View {
                         Text(ScheduleTextImport.days[weekday - 1]).font(.subheadline).bold()
                         ForEach(rows, id: \.id) { row in
                             HStack {
-                                Toggle("\(Self.displayTime(row.start, use24HourTime: use24))–\(Self.displayTime(row.end, use24HourTime: use24))\(row.spill ? " · from previous day" : "")", isOn: Binding(get: { row.period.enabled }, set: { value in
-                                    var incoming = row.period; incoming.enabled = value
+                                Toggle(rangeLabel(row), isOn: Binding(get: { row.enabled }, set: { value in
+                                    var incoming = row; incoming.enabled = value
                                     if value { model.reviewPeriods([incoming]) }
                                     else { var config = model.automation; if let index = config.periods.firstIndex(where: { $0.id == incoming.id }) { config.periods[index] = incoming }; model.setAutomation(config) }
                                 }))
                                 Spacer()
-                                Button("Edit") { editing = row.period }.buttonStyle(.borderless)
-                                Button { model.removePeriod(row.period.id) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("Remove entire time range")
+                                Button("Edit") { editing = row }.buttonStyle(.borderless)
+                                Button { model.removePeriod(row.id) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("Remove entire time range")
                             }.font(.caption)
                         }
                     }
@@ -100,18 +100,15 @@ struct ScheduleEditor: View {
         let pauses = pendingPauses; pendingPeriods = nil; pendingPauses = []
         model.reviewPeriods(incoming, pauses: pauses)
     }
-    private struct Row {
-        let period: WeeklyPeriod; let start: Int; let end: Int; let spill: Bool
-        var id: String { "\(period.id):\(start):\(spill)" }
+    // Editing operates on the complete period. Only the overview splits it by day.
+    func dayRows(_ day: Int) -> [WeeklyPeriod] {
+        model.automation.periods.filter { $0.profileID == profile.id && $0.weekday == day }
+            .sorted { $0.startMinute < $1.startMinute }
     }
-    private func dayRows(_ day: Int) -> [Row] {
-        let dayStart = (day - 1) * 1440, dayEnd = day * 1440
-        return model.automation.periods.filter { $0.profileID == profile.id }.flatMap { period in
-            period.segments.compactMap { segment in
-                guard let clipped = segment.intersection(WeekSegment(start: dayStart, end: dayEnd)) else { return nil }
-                return Row(period: period, start: clipped.start - dayStart, end: clipped.end - dayStart, spill: period.weekday != day)
-            }
-        }.sorted { $0.start < $1.start }
+    private func rangeLabel(_ period: WeeklyPeriod) -> String {
+        let nextDay = period.spansMidnight ? ScheduleTextImport.days[period.weekday % 7] + " " : ""
+        return Self.displayTime(period.startMinute, use24HourTime: use24) + "–" + nextDay
+            + Self.displayTime(period.endMinute, use24HourTime: use24)
     }
     private func add() {
         do {
@@ -204,22 +201,29 @@ struct ScheduleConflictSheet: View {
                 Text("Override shortens the existing range. Skip leaves it unchanged and skips this incoming range.").font(.caption).foregroundStyle(.secondary)
                 ScrollView {
                     ForEach(review.conflict) { conflict in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("\(name(conflict.incumbent.profileID)) currently takes priority").bold()
-                            ForEach(Array(conflict.overlaps.enumerated()), id: \.offset) { _, segment in
-                                Text(overlapDescription(segment)).font(.caption)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(name(conflict.incumbent.profileID)).bold()
+                                ForEach(Array(conflict.overlaps.enumerated()), id: \.offset) { _, segment in
+                                    Text(overlapDescription(segment)).font(.caption)
+                                }
                             }
+                            Spacer()
                             Button("Override") { model.overrideScheduleConflict(conflict.id) }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
                         Divider()
                     }
                 }
                 HStack {
-                    Button("Cancel Import") { model.scheduleReview = nil }
+                    Button("Cancel") { model.scheduleReview = nil }
                     Spacer()
                     Button("Skip") { model.resolveScheduleConflict(override: false) }
-                    Button("Skip All") { model.resolveScheduleConflict(override: false, all: true) }
-                    Button("Override All") { model.resolveScheduleConflict(override: true, all: true) }
+                    if review.remaining.count > 1 {
+                        Button("Skip All") { model.resolveScheduleConflict(override: false, all: true) }
+                    }
+                    if review.remaining.count > 1 || review.conflict.count > 1 {
+                        Button("Override All") { model.resolveScheduleConflict(override: true, all: true) }
+                    }
                 }
             }
         }.padding(20).frame(width: 540, height: 400)

@@ -68,7 +68,7 @@ enum StatusPresentation {
 
 extension AppModel {
     var edited: Profile? { profiles.first { $0.id == editorSelection } }
-    var ownership: FanOwnership { FanOwnership.observe(snapshot, now: clockNow()) }
+    var ownership: FanOwnership { FanOwnership.observe(snapshot, now: simulation ? snapshot?.sampledAt ?? clockNow() : clockNow()) }
     var preview: ProfilePreview? {
         guard let edited, let snapshot, edited.kind != .system else { return nil }
         return try? ShadowProfileEngine.evaluate(edited, snapshot: snapshot, now: simulation ? snapshot.sampledAt : clockNow(), chipPolicy: machine.chipPolicy)

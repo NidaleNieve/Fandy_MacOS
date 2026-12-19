@@ -368,6 +368,7 @@ func maximumExplainsObservedOwnershipBlockerAndClearsWhenAutomatic(manual: Bool)
 
     await model.tick()
     #expect(model.helperHealth == .monitoring && model.ownership == .manualObserved)
+    #expect(model.menuSelectionID == nil)
     #expect(!model.canActivate(BuiltInProfiles.maximum))
     let reason = manual ? "A fan is in manual mode. Return the fans to macOS control first."
                         : "A firmware fan handover is active. Return the fans to macOS control first."
@@ -383,6 +384,7 @@ func maximumExplainsObservedOwnershipBlockerAndClearsWhenAutomatic(manual: Bool)
     await client.observeOwnership(manual: false, handover: false)
     await model.tick()
     #expect(model.isSelected("system") && model.canActivate(BuiltInProfiles.maximum))
+    #expect(model.menuSelectionID == "system")
     let recovered = try #require(JSONSerialization.jsonObject(with: model.sanitizedDiagnostics()) as? [String: Any])
     #expect(recovered["controlBlocker"] == nil)
 }

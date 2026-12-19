@@ -241,7 +241,8 @@ private struct ProfileDetail: View {
 
         if !model.simulation && profile.kind != .system {
             if let preview = model.preview {
-                Text(StatusPresentation.demand(preview, active: model.isSelected(profile.id)) + "\n" + StatusPresentation.breakdown(preview, floor: profile.floor))
+                let demand = StatusPresentation.demand(preview, active: model.isSelected(profile.id))
+                Text(profile.kind == .maximum ? demand : demand + "\n" + StatusPresentation.breakdown(preview, floor: profile.floor))
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("profile.shadow-demand")
             }
             if let reason = ProfileEditorPresentation.additionalReason(model.eligibility(profile).reason, status: model.statusText) { Text(reason).font(.caption).foregroundStyle(.secondary) }
@@ -298,13 +299,20 @@ struct SensorStatus: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Current").font(.headline)
-            Text(model.machine.selected.name).font(.subheadline)
+            if model.menuSelectionID != nil { Text(model.machine.selected.name).font(.subheadline) }
             Text(model.statusText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             FanSpeedReadout(model: model)
             Divider()
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
                 ForEach(primary) { role in GridRow { Text(label(role)); Text(model.temperatureText(role)).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
-                ForEach(model.snapshot?.fans ?? []) { fan in GridRow { Text("Fan \(fan.id + 1)"); Text("\(Int(fan.actualRPM.rounded())) RPM").monospacedDigit().foregroundStyle(.secondary) } }
+                if model.ownership != .unknown {
+                    ForEach(model.snapshot?.fans ?? []) { fan in
+                        GridRow {
+                            Text("Fan \(fan.id + 1)")
+                            Text(verbatim: "\(Int(fan.actualRPM.rounded())) RPM").monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
             DisclosureGroup("Details") {
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {

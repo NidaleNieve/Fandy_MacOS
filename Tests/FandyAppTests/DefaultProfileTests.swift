@@ -234,3 +234,20 @@ private final class ScheduleClock: @unchecked Sendable {
     #expect(Set(model.automation.periods.map(\.id)).count == 4)
     await model.prepareForTermination()
 }
+
+@MainActor @Test func oneTimeSystemLaunchPreservesDefaultAndAllowsNormalRelaunch() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("profiles.json")
+    let original = AppModel(storeURL: url, autoStart: false, simulation: true)
+    original.select("cool-chassis")
+    await original.prepareForTermination()
+    let preview = AppModel(storeURL: url, autoStart: false, simulation: true, startInSystem: true)
+    for _ in 0..<7 { await preview.tick() }
+    #expect(preview.isSelected("system"))
+    #expect(preview.automation.preferences.defaultProfileID == "cool-chassis")
+    await preview.prepareForTermination()
+    let next = AppModel(storeURL: url, autoStart: false, simulation: true)
+    for _ in 0..<7 { await next.tick() }
+    #expect(next.isSelected("cool-chassis"))
+}

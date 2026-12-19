@@ -53,7 +53,7 @@ struct WeeklyScheduleOverview: View {
                         ForEach(model.automation.pauses.sorted { $0.start < $1.start }) { pause in
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(pause.profileID.flatMap { id in model.profiles.first { $0.id == id }?.name } ?? "All profiles")
-                                Text("\(pause.start.formatted(date: .abbreviated, time: .shortened)) – \(pause.end.formatted(date: .abbreviated, time: .shortened))")
+                                Text("\(model.pauseRangeText(pause))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }

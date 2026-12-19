@@ -193,3 +193,31 @@ import FandyCore
         #expect(throws: ScheduleError.self) { try ScheduleEditor.parseEntry(invalid, use24HourTime: false) }
     }
 }
+
+@MainActor @Test func simulatedFanReadoutUsesTheSimulationClock() async {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false,
+                         simulation: true, clock: { 123456 })
+    await model.tick()
+    #expect(model.ownership == .appleObserved)
+    model.select("gaming")
+    for _ in 0..<8 { await model.tick() }
+    #expect(model.ownership == .manualObserved)
+}
+
+@MainActor @Test func overnightEditorExposesOneCompleteEditableRangeEvenAcrossSunday() {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    let overnight = WeeklyPeriod(profileID: "system-plus", weekday: 7, startMinute: 1260, endMinute: 60)
+    var disabled = overnight
+    disabled.id = UUID(); disabled.enabled = false; disabled.weekday = 4
+    model.automation.periods = [overnight, disabled,
+        .init(profileID: "gaming", weekday: 7, startMinute: 60, endMinute: 90)]
+    let editor = ScheduleEditor(model: model, profile: BuiltInProfiles.systemPlus)
+    let editable = (1...7).flatMap { editor.dayRows($0) }
+    #expect(editable == [disabled, overnight])
+    #expect(editable.allSatisfy { $0.startMinute == 1260 && $0.endMinute == 60 })
+    #expect(ScheduleOverviewRow.rows(day: 1, periods: model.automation.periods).first?.continued == true)
+}

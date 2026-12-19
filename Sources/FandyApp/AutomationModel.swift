@@ -31,7 +31,11 @@ struct ScheduleReview: Identifiable {
 
 extension AppModel {
 
-    var menuSelectionID: String? { machine.state == .fault ? nil : machine.selected.id }
+    var menuSelectionID: String? {
+        guard machine.state != .fault else { return nil }
+        if machine.selected.kind == .system && !isSelected(machine.selected.id) { return nil }
+        return machine.selected.id
+    }
     var canSetActivationLimit: Bool { machine.state != .fault && (machine.state != .restoringSystem || machine.selected.kind == .system) }
     func toggleProfile(_ id: String) { select(machine.selected.id == id && id != "system" && machine.state != .fault ? "system" : id) }
     func activationConditionNote(_ profile: Profile) -> String? {
