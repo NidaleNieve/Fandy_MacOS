@@ -38,7 +38,9 @@ struct WeeklyScheduleOverview: View {
                             Text(ScheduleTextImport.days[day - 1]).font(.subheadline).bold()
                             ForEach(rows) { row in
                                 HStack(alignment: .firstTextBaseline) {
-                                    Text("\(ScheduleEngine.time(row.start))–\(ScheduleEngine.time(row.end))").monospacedDigit().frame(width: 100, alignment: .leading)
+                                    let use24 = model.automation.preferences.use24HourTime
+                                    Text("\(ScheduleEditor.displayTime(row.start, use24HourTime: use24))–\(ScheduleEditor.displayTime(row.end, use24HourTime: use24))")
+                                        .monospacedDigit().frame(width: use24 ? 100 : 150, alignment: .leading)
                                     Text(model.profiles.first { $0.id == row.profileID }?.name ?? "Unavailable profile")
                                     if row.continued { Text("from previous day").foregroundStyle(.secondary).font(.caption) }
                                     Spacer(minLength: 0)

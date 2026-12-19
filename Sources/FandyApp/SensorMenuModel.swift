@@ -9,6 +9,31 @@ struct MenuSensor: Identifiable, Sendable {
     let keys: [String]
     let role: SensorRole?
     let estimate: Bool
+    static func hidChoices(_ names: [String]) -> [Self] {
+        let groups = Dictionary(grouping: names, by: { $0 })
+        return groups.compactMap { $0.value.count == 1 ? $0.key : nil }.sorted().map {
+            Self(id: "hid:" + $0, name: $0 + " · HID", keys: ["HID:" + $0], role: nil, estimate: false)
+        }
+    }
+    static func reported(_ choices: [Self], roles: Set<SensorRole>) -> [Self] {
+        guard !roles.isEmpty else { return choices }
+        return choices.filter { $0.role.map(roles.contains) ?? true }
+    }
+    static func unavailable(_ selected: [String], choices: [Self]) -> [String] {
+        let known = Set(choices.map(\.id))
+        return selected.filter { !known.contains($0) }
+    }
+    static func sections(_ choices: [Self], selected: [String], search: String) -> (visible: [Self], collapsed: [Self]) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pinned = Set(selected)
+        var named: [Self] = [], raw: [Self] = [], collapsed: [Self] = []
+        for item in choices where query.isEmpty || item.name.localizedCaseInsensitiveContains(query) {
+            if !item.isRaw { named.append(item) }
+            else if !query.isEmpty || pinned.contains(item.id) { raw.append(item) }
+            else { collapsed.append(item) }
+        }
+        return (named + raw, collapsed)
+    }
     var isRaw: Bool { id.hasPrefix("key:") || id.hasPrefix("hid:") }
 }
 
@@ -60,8 +85,7 @@ actor DisplaySensorReader {
         do {
             let catalog = try await reader.discover(); let sensors = catalog.smc
             choices += sensors.map { MenuSensor(id: "key:\($0.key)", name: "\($0.key) · raw temperature", keys: [$0.key], role: nil, estimate: false) }
-            let names = Set(catalog.hid.map(\.name)).sorted()
-            choices += names.map { MenuSensor(id: "hid:" + $0, name: $0 + " · HID", keys: ["HID:" + $0], role: nil, estimate: false) }
+            choices += MenuSensor.hidChoices(catalog.hid.map(\.name))
             // Display-region IDs do not identify physical core numbers.
             if identity.model == SensorRegistry.model {
                 let keys = Set(sensors.map(\.key))
