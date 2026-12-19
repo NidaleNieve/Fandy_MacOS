@@ -10,19 +10,22 @@ import FandyCore
     private var driver: AcceptedUpdateDriver!
     private var installDownloaded: (() -> Void)?
     private var reminderAt: Date?
-    private var installingNow = false
+    private(set) var installingNow = false
     private var appliedPolicy: UpdatePolicy?
-    private var preparation: UpdatePreparation!
+    private let preparation: UpdatePreparation
     private(set) var installationPending = false
     private(set) var status = ""
     private(set) var canCheck = false
-    init(model: AppModel) {
-        self.model = model
+    init(preparation: UpdatePreparation) {
+        self.preparation = preparation
         super.init()
-        preparation = UpdatePreparation { [weak model] in
+    }
+    convenience init(model: AppModel) {
+        self.init(preparation: UpdatePreparation { [weak model] in
             guard let model else { throw ControlError.helperUnavailable }
             try await model.prepareForUpdate()
-        }
+        })
+        self.model = model
         driver = AcceptedUpdateDriver(hostBundle: .main, delegate: self)
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: self)
         synchronize()
@@ -63,9 +66,18 @@ import FandyCore
         return true // Retain the supported install callback; Settings owns the staged prompt/reminder.
     }
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
-        installationPending = true
-        Task { if await prepareInstallation() { installHandler() } }
+        postponeRelaunch(until: installHandler)
         return true
+    }
+    func postponeRelaunch(until installHandler: @escaping () -> Void) {
+        installationPending = true
+        // The postponed callback supersedes any staged download. Keep it
+        // through a failed handback and consume it once on a successful retry.
+        installDownloaded = { [weak self] in
+            self?.installDownloaded = nil
+            installHandler()
+        }
+        beginInstallation()
     }
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
         if choice == .install { driver.acceptedInstallation = true }
@@ -90,15 +102,20 @@ import FandyCore
         if alert.runModal() == .alertFirstButtonReturn { installNow() }
     }
     func installNow() {
-        guard let installDownloaded, !installingNow, model?.preparingUpdate != true else { return }
+        guard model?.preparingUpdate != true else { return }
+        beginInstallation()
+    }
+    private func beginInstallation() {
+        guard installDownloaded != nil, !installingNow else { return }
         installingNow = true
         Task {
-            defer { installingNow = false }
-            if await prepareInstallation() { installDownloaded() }
+            let ready = await prepareInstallation()
+            installingNow = false
+            if ready { installDownloaded?() }
         }
     }
-    private func clearPending() {
-        installationPending = false; installDownloaded = nil; reminderAt = nil; driver.acceptedInstallation = false
+    func clearPending() {
+        installationPending = false; installDownloaded = nil; reminderAt = nil; driver?.acceptedInstallation = false
     }
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
     nonisolated func standardUserDriverWillShowModalAlert() { Task { @MainActor in NSApp.activate(ignoringOtherApps: true) } }

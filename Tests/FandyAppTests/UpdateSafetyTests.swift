@@ -137,3 +137,33 @@ private actor UpdateClient: PrivilegedFanClient {
     model.stop()
     #expect(!model.preparingUpdate && model.machine.state != .system)
 }
+
+@MainActor @Test func postponedRelaunchRetriesPreparationAndResumesOnce() async throws {
+    var attempts = 0, resumed = 0
+    let controller = UpdateController(preparation: UpdatePreparation {
+        attempts += 1
+        if attempts == 1 { throw ControlError.restorationUnverified }
+    })
+    controller.postponeRelaunch { resumed += 1 }
+    for _ in 0..<200 where controller.installingNow { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(controller.installationPending && !controller.installingNow)
+    #expect(attempts == 1 && resumed == 0)
+    controller.installNow()
+    controller.installNow()
+    for _ in 0..<200 where controller.installingNow { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(attempts == 2 && resumed == 1)
+    controller.installNow()
+    #expect(!controller.installingNow)
+}
+
+@MainActor @Test func cancellingPendingRelaunchDuringPreparationPreventsCallback() async throws {
+    var resumed = false
+    let controller = UpdateController(preparation: UpdatePreparation { await Task.yield() })
+    controller.postponeRelaunch { resumed = true }
+    #expect(controller.installingNow)
+    controller.clearPending()
+    for _ in 0..<200 where controller.installingNow { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(!resumed && !controller.installationPending && !controller.installingNow)
+    controller.installNow()
+    #expect(!controller.installingNow)
+}
