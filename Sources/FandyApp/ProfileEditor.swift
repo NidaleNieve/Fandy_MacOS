@@ -6,6 +6,9 @@ import FandyCore
 import FandyHardware
 
 enum ProfileEditorPresentation {
+    static func additionalReason(_ reason: String?, status: String) -> String? {
+        reason == status ? nil : reason
+    }
     static let idleHelp = "Returns fan control to macOS when this profile requests no cooling; resumes when demand returns."
     static let idleTimingHelp = "Releases after 15 seconds of zero demand; resumes after at least 5% demand persists for three seconds. A positive minimum airflow prevents release. macOS may run or stop the fans independently."
     static func responseValue(_ profile: Profile) -> String { "\(Int((profile.fanResponse * 100).rounded()))%" }
@@ -241,7 +244,7 @@ private struct ProfileDetail: View {
                 Text(StatusPresentation.demand(preview, active: model.isSelected(profile.id)) + "\n" + StatusPresentation.breakdown(preview, floor: profile.floor))
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("profile.shadow-demand")
             }
-            if let reason = model.eligibility(profile).reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if let reason = ProfileEditorPresentation.additionalReason(model.eligibility(profile).reason, status: model.statusText) { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
     }
 }

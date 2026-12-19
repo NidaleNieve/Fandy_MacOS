@@ -170,3 +170,26 @@ import FandyCore
     #expect(available.map(\.id) == [cpu.id])
     #expect(MenuSensor.unavailable([region.id, cpu.id], choices: available) == [region.id])
 }
+
+@Test func profileBlockersAppearOnceWithoutHidingDistinctErrors() {
+    let blocked = "Manual control observed"
+    #expect(ProfileEditorPresentation.additionalReason(blocked, status: blocked) == nil)
+    #expect(ProfileEditorPresentation.additionalReason(blocked, status: "System") == blocked)
+    #expect(ProfileEditorPresentation.additionalReason(nil, status: blocked) == nil)
+}
+
+@MainActor @Test func scheduleEditsRoundTripBothClocksIncludingNoonAndMidnight() throws {
+    for use24 in [true, false] {
+        for minute in [0, 1, 510, 720, 725, 990, 1439] {
+            let text = ScheduleEditor.displayTime(minute, use24HourTime: use24)
+            #expect(try ScheduleEditor.parseEntry(text, use24HourTime: use24) == minute)
+        }
+        let end = ScheduleEditor.displayTime(1440, use24HourTime: use24)
+        #expect(try ScheduleEditor.parseEntry(end, use24HourTime: use24, endOfDay: true) == 1440)
+    }
+    #expect(try ScheduleEditor.parseEntry("4:30 pm", use24HourTime: false) == 990)
+    #expect(try ScheduleEditor.parseEntry("16:30", use24HourTime: false) == 990)
+    for invalid in ["13:00 pm", "00:30 AM", "8:90 AM", "24:00", "3:4 PM"] {
+        #expect(throws: ScheduleError.self) { try ScheduleEditor.parseEntry(invalid, use24HourTime: false) }
+    }
+}
