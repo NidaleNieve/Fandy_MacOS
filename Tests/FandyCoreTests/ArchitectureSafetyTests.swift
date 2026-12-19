@@ -148,3 +148,100 @@ private func delayedCoordinator(_ spy: FanSpy, stage: HardwareStage = .qualified
     #expect(reads == lastRead); #expect(spy.calls == ["auto0", "auto1"])
     #expect(spy.fans.allSatisfy { $0.mode == .automatic })
 }
+
+@Test func customLeaseRequiresFiveDistinctHealthyAcquisitionsForItsOwnSensors() throws {
+    for problem in ["gpu", "trackpad", "failed read", "duplicate", "ownership", "bounds", "gap", "stalled"] {
+        let io = FanSpy(), repeated = UUID()
+        var index = 0
+        let helper = HelperCoordinator(io: io, capabilities: qualifiedCapabilities(), read: {
+            var snapshot = io.snapshot()
+            if problem == "duplicate" && index < 5 { snapshot.id = repeated }
+            if problem == "stalled" && index < 5 {
+                for i in snapshot.sensors.indices { snapshot.sensors[i].sequence = 1 }
+            }
+            if index == 2 {
+                switch problem {
+                case "gpu": snapshot.sensors.removeAll { $0.role == .gpuPeak }
+                case "trackpad": snapshot.sensors.removeAll { $0.role == .trackpad }
+                case "failed read": throw ControlError.invalidSnapshot
+                case "ownership": snapshot.fans[1].mode = .manual
+                case "bounds": snapshot.fans[1].maximumRPM += 300
+                default: break
+                }
+            }
+            return snapshot
+        }, clock: { io.now })
+        #expect(helper.startup())
+        for step in 0..<4 {
+            index = step
+            _ = helper.status()
+            io.now += 1
+        }
+        index = 4
+        if problem == "gap" { io.now += 4 }
+        let request = LeaseRequest(generation: 1, required: SensorRole.safety.union([.trackpad]))
+        #expect(throws: (any Error).self, "\(problem)") { try helper.begin(request, owner: UUID()) }
+        #expect(helper.leaseOwner == nil && io.validatedInventories.isEmpty, "\(problem)")
+        if helper.leaseOwner == nil {
+            for step in 5...9 {
+                index = step
+                io.now += 1
+                _ = helper.status()
+            }
+            let owner = UUID()
+            _ = try helper.begin(request, owner: owner)
+            #expect(helper.leaseOwner == owner)
+        }
+    }
+}
+
+@Test func healthyHistoryOutlivesCommandReferencesAndIgnoresUnrelatedSensors() throws {
+    let io = FanSpy()
+    let helper = HelperCoordinator(io: io, capabilities: qualifiedCapabilities(), read: {
+        var snapshot = io.snapshot()
+        snapshot.sensors.removeAll { $0.role == .trackpad }
+        return snapshot
+    }, clock: { io.now })
+    #expect(helper.startup())
+    let first = try #require(helper.status().snapshot)
+    for _ in 1...3 {
+        io.now += 1.3
+        _ = helper.status()
+    }
+    io.now += 1.3
+    let owner = UUID()
+    let lease = try helper.begin(LeaseRequest(generation: 1, required: SensorRole.safety), owner: owner)
+    let stale = TargetRequest(leaseID: lease.id, generation: 1, snapshotID: first.id,
+        targets: [FanTarget(0, 3000), FanTarget(1, 3000)])
+    #expect(throws: ControlError.malformedMessage) { try helper.apply(stale, owner: owner) }
+    #expect(io.validatedInventories.isEmpty && helper.lastRestoration?.verified == true)
+}
+
+@Test func maxStillNeedsOnlyOneFreshFanObservation() throws {
+    let io = FanSpy()
+    let helper = HelperCoordinator(io: io, capabilities: qualifiedCapabilities(), read: {
+        var snapshot = io.snapshot()
+        snapshot.sensors = []
+        return snapshot
+    }, clock: { io.now })
+    #expect(helper.startup())
+    let owner = UUID()
+    _ = try helper.begin(LeaseRequest(generation: 1, required: []), owner: owner)
+    #expect(io.snapshotReads == 1 && helper.leaseOwner == owner)
+}
+
+@Test func statusRevokesUnstartedLeaseAfterUnexpectedGlobalHandover() throws {
+    let io = FanSpy()
+    var handover = false
+    let helper = HelperCoordinator(io: io, capabilities: qualifiedCapabilities(), read: {
+        var snapshot = io.snapshot()
+        snapshot.fanHandoverActive = handover
+        return snapshot
+    }, clock: { io.now })
+    #expect(helper.startup())
+    _ = try helper.begin(LeaseRequest(generation: 1, required: []), owner: UUID())
+    handover = true
+    let result = helper.status()
+    #expect(result.fault != nil && helper.leaseOwner == nil)
+    #expect(io.validatedInventories.isEmpty && helper.lastRestoration?.verified == true)
+}

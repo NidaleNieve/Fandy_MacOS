@@ -210,3 +210,16 @@ func missingOwnershipValueAfterDiscoveryCannotBeTreatedAsAnAbsentKey(_ key: Stri
     #expect(device.failure?.operation == "read_value")
     #expect(!packets.operations.contains { $0.1 == 6 })
 }
+
+@Test func referenceHardwareRejectsOwnershipLostAfterCoordinatorPreflight() throws {
+    let identity = DeviceIdentity(model: "Mac14,9", chip: "Apple M2 Pro", appleSilicon: true)
+    let packets = StartupPackets(identity)
+    let hardware = try AppleFanHardware(reader: SMCReader(transport: packets), identity: identity)
+    _ = try hardware.resolveSensors()
+    let baseline = try hardware.enumerateFans()
+    packets.values["F1md"] = ("ui8 ", 208, [1])
+    #expect(throws: ControlError.restorationUnverified) {
+        try hardware.applyValidatedTargets([FanTarget(0, 2500), FanTarget(1, 2600)], fans: baseline)
+    }
+    #expect(!packets.operations.contains { $0.1 == 6 })
+}

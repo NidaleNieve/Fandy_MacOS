@@ -7,11 +7,12 @@ public enum ReferenceFanTransaction {
     public static let acquisitionBudget = 7.0
     public static func apply(_ targets: [FanTarget], interface: FanInterface, transport: any SMCStructTransport,
         clock: () -> Double, read: (String) throws -> DiscoveredSensor, fans: () throws -> [Fan],
-        requiresForceTestOwnership: Bool = false, check: () throws -> Void, cancelled: () throws -> Void = {}, pause: () -> Void) throws {
+        expectedFans: [Fan]? = nil, requiresForceTestOwnership: Bool = false, check: () throws -> Void, cancelled: () throws -> Void = {}, pause: () -> Void) throws {
         guard !interface.locallyTested, interface.supportsTargets else { throw ControlError.hardwareUnqualified }
         let baseline = try fans(), deadline = clock() + acquisitionBudget
         guard deadline.isFinite, baseline.map(\.id).sorted() == interface.fanIDs,
               Set(targets.map(\.fanID)) == Set(interface.fanIDs), targets.count == baseline.count else { throw ControlError.invalidFan }
+        if let expectedFans { try FanRestoration.validatePreflight(baseline, against: expectedFans) }
         for fan in baseline { try fan.validate() }
         for target in targets {
             guard let fan = baseline.first(where: { $0.id == target.fanID }), target.rpm.isFinite,
@@ -109,7 +110,11 @@ public enum ReferenceFanTransaction {
             try current()
             guard let fan = try fans().first(where: { $0.id == target.fanID }), fan.mode == .manual,
                   baseline.contains(where: { $0.id == fan.id && $0.minimumRPM == fan.minimumRPM && $0.maximumRPM == fan.maximumRPM }) else { throw ControlError.invalidFan }
-            if !targeted.contains(fan.id) { try interface.writeTarget(target, fan: fan, metadata: read("F\(fan.id)Tg"), transport: transport) }
+            if !targeted.contains(fan.id) {
+                guard let held = baseline.first(where: { $0.id == fan.id })?.targetRPM,
+                      fan.targetRPM == held else { throw ControlError.restorationUnverified }
+                try interface.writeTarget(target, fan: fan, metadata: read("F\(fan.id)Tg"), transport: transport)
+            }
             try RecoveryTargetReadback.awaitTarget(target, baseline: fan, deadline: deadline, clock: clock,
                 read: { try current(); guard let fresh = try fans().first(where: { $0.id == fan.id }) else { throw ControlError.invalidFan }; return fresh }, pause: pause)
         }
