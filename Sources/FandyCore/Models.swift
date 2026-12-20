@@ -33,6 +33,7 @@ public enum SensorRole: String, Codable, CaseIterable, Sendable, Identifiable {
         }
     }
     public static let safety: Set<Self> = [.cpuPeak, .gpuPeak]
+    public static let gpu: Set<Self> = [.gpuAverage, .gpuPeak, .gpuRegion]
     public static let comfort: Set<Self> = [.trackpad, .actuator, .airflowLeft, .airflowTop, .airflowRight]
 }
 public enum ReadingHealth: String, Codable, Sendable { case valid, missing, stale, corrupt, unverified }
@@ -95,6 +96,8 @@ public struct HardwareSnapshot: Codable, Sendable, Equatable {
     public var fans: [Fan]
     public var thermalPressure: ThermalPressure
     public var fanHandoverActive: Bool? = nil
+    /// Most GPU sensors read zero or below together, as when macOS powers the GPU down.
+    public var gpuPoweredDown: Bool? = nil
     public var appleOwnershipObserved: Bool { !fans.isEmpty && fans.allSatisfy { $0.mode.isAutomatic } && fanHandoverActive != true }
     public init(at: TimeInterval, sensors: [SensorReading], fans: [Fan], pressure: ThermalPressure = .nominal, id: UUID = UUID()) {
         self.id = id; sampledAt = at; self.sensors = sensors; self.fans = fans; thermalPressure = pressure

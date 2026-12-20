@@ -15,6 +15,9 @@ private final class CompatibilitySMC: SMCStructTransport {
     var modeDelays: [String: Double] = [:]
     var pendingModes: [String: (Double, Double)] = [:]
     var blockDirect = false
+    var flagDelay = 0.0
+    var manualAcceptedAt = 0.0
+    var pendingFlags: [(at: Double, value: Double)] = []
     var now = 10.0
     init(model: String = "Mac16,8", chip: String = "Apple M4 Pro", count: Int = 2, fixed: Bool = false, forceTest: Bool = true) {
         identity = DeviceIdentity(model: model, chip: chip, appleSilicon: true)
@@ -44,9 +47,14 @@ private final class CompatibilitySMC: SMCStructTransport {
         if let pending = pendingModes[key], now >= pending.0 {
             put(key, pending.1, "ui8 "); pendingModes[key] = nil
         }
+        if key == "Ftst", let next = pendingFlags.first, now >= next.at { pendingFlags.removeFirst(); setFlag(next.value) }
         if failRead == key { throw HardwareError.invalidMetadata }
         guard var value = values[key] else { throw HardwareError.smc(Int32(bitPattern: 0xFAD00084)) }
         value.sampledAt = now; return value
+    }
+    private func setFlag(_ value: Double) {
+        put("Ftst", value, "ui8 ")
+        if value == 1 { for id in 0..<Int(values["FNum"]!.value!) { put("F\(id)Md", 0, "ui8 ") } }
     }
     func fans() throws -> [Fan] {
         try (0..<Int(read("FNum").value!)).map { id in
@@ -65,7 +73,7 @@ private final class CompatibilitySMC: SMCStructTransport {
         } else if input[42] == 5 {
             output.replaceSubrange(48..<(48 + old.size), with: old.bytes)
         } else if input[42] == 6 {
-            if failKey == key { output[40] = 0x82 }
+            if failKey == key || (key.hasSuffix("Md") && input[48] == 1 && now < manualAcceptedAt) { output[40] = 0x82 }
             else if blockDirect && key.hasSuffix("Md") && input[48] == 1 && values["Ftst"]?.value == 0 { output[40] = 0x82 }
             else {
                 let value = SMCDecoder.decode(type: old.type, bytes: Array(input[48..<(48 + old.size)]))!
@@ -74,17 +82,20 @@ private final class CompatibilitySMC: SMCStructTransport {
                     put(key, old.value!, old.type, attributes: old.attributes)
                     pendingModes[key] = (now + delay, value)
                 }
-                if key == "Ftst" && value == 1 {
-                    for id in 0..<Int(values["FNum"]!.value!) { put("F\(id)Md", 0, "ui8 ") }
+                if key == "Ftst" {
+                    if flagDelay > 0 {
+                        put(key, old.value!, old.type, attributes: old.attributes)
+                        pendingFlags.append((now + flagDelay, value))
+                    } else { setFlag(value) }
                 }
             }
         } else { throw HardwareError.invalidMetadata }
         return SMCStructResponse(bytes: output, count: 80)
     }
     func interface() throws -> FanInterface { try FanInterface.discover(identity: identity, read: read) }
-    func apply(check: () throws -> Void = {}) throws {
+    func apply(check: () throws -> Void = {}, trace: (String) -> Void = { _ in }) throws {
         try ReferenceFanTransaction.apply([FanTarget(0, 2500), FanTarget(1, 2600)], interface: interface(), transport: self,
-            clock: { self.now }, read: read, fans: fans, check: check, pause: { self.now += 0.05 })
+            clock: { self.now }, read: read, fans: fans, check: check, trace: trace, pause: { self.now += 0.05 })
     }
 }
 
@@ -902,4 +913,131 @@ func everyNotebookUsesProductionPacketDiscovery(_ model: String) throws {
         #expect(index > 1 && trace.steps[index - 1] == "metadata" && trace.steps[index - 2] == "check")
     }
     #expect(io.writes.count == 2)
+}
+
+@Test func protectedHandoverTraceIdentifiesTheLastCompletedStep() throws {
+    func steps(_ configure: (CompatibilitySMC) -> Void) throws -> (trace: [String], writes: [String], failed: Bool) {
+        let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+        fixture.put("F0Md", 3, "ui8 "); fixture.put("F1Md", 3, "ui8 ")
+        configure(fixture)
+        var trace: [String] = [], failed = false
+        do { try fixture.apply(trace: { trace.append($0) }) } catch { failed = true }
+        return (trace, fixture.writes.map(\.0), failed)
+    }
+    let complete = try steps { _ in }
+    #expect(!complete.failed)
+    #expect(complete.writes == ["Ftst", "F0Md", "F0Tg", "F1Md", "F1Tg"])
+    #expect(complete.trace.first?.contains("handover requested") == true)
+    #expect(complete.trace.last?.contains("targets acknowledged modes=1,1 Ftst=1") == true)
+    let rejected = try steps { $0.failKey = "F1Md" }
+    #expect(rejected.failed)
+    #expect(rejected.trace.last?.contains("fan 1 manual mode rejected modes=1,0 Ftst=1") == true)
+}
+
+/// Mac15,6 on macOS 27.3 accepts the Ftst write but keeps reading 0 for a while.
+@Test func delayedHandoverFlagIsAwaitedInsteadOfReportedAsLostOwnership() throws {
+    let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+    fixture.put("F0Md", 3, "ui8 "); fixture.put("F1Md", 3, "ui8 "); fixture.flagDelay = 3
+    try fixture.apply()
+    #expect(fixture.writes.map(\.0) == ["Ftst", "F0Md", "F0Tg", "F1Md", "F1Tg"])
+    #expect(fixture.values["F0Tg"]?.value == 2500 && fixture.values["F1Tg"]?.value == 2600)
+}
+@Test func missingHandoverFlagTimesOutWithoutManualWrites() throws {
+    let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+    fixture.put("F0Md", 3, "ui8 "); fixture.put("F1Md", 3, "ui8 "); fixture.flagDelay = 60
+    #expect(throws: ControlError.staleSession) { try fixture.apply() }
+    #expect(fixture.writes.map(\.0) == ["Ftst"])
+}
+@Test func releaseClearsAHandoverRequestThatHasNotSurfacedYet() throws {
+    let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+    let descriptor = try fixture.interface(); fixture.flagDelay = 0.3
+    try descriptor.writeForceTest(true, metadata: fixture.read("Ftst"), transport: fixture)
+    func release(pending: Bool) throws {
+        try FanHandover.releaseFlag(requestPending: pending, clock: { fixture.now },
+            read: { try fixture.read("Ftst").value == 1 },
+            clear: { try descriptor.writeForceTest(false, metadata: fixture.read("Ftst"), transport: fixture) },
+            pause: { fixture.now += 0.05 })
+    }
+    try release(pending: true)
+    fixture.now += 5
+    #expect(try fixture.read("Ftst").value == 0 && fixture.pendingFlags.isEmpty)
+    #expect(fixture.writes.filter { $0.0 == "Ftst" }.map(\.1) == [1, 0])
+    try release(pending: false)
+    #expect(fixture.writes.count == 2)
+    fixture.put("Ftst", 1, "ui8 "); fixture.flagDelay = 60
+    #expect(throws: ControlError.restorationUnverified) { try release(pending: false) }
+}
+
+@Test func manualModeRejectedAfterHandoverIsRetriedUntilAccepted() throws {
+    let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+    fixture.put("F0Md", 3, "ui8 "); fixture.put("F1Md", 3, "ui8 ")
+    fixture.flagDelay = 0.2; fixture.manualAcceptedAt = fixture.now + 12
+    try fixture.apply()
+    #expect(fixture.now >= 22 && fixture.now < 22.2)
+    #expect(fixture.writes.map(\.0) == ["Ftst", "F0Md", "F0Tg", "F1Md", "F1Tg"])
+}
+@Test func manualModeRetryStopsAtTheDeadlineAndWhenTheHandoverIsLost() throws {
+    func fixture() -> CompatibilitySMC {
+        let value = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+        value.put("F0Md", 3, "ui8 "); value.put("F1Md", 3, "ui8 "); value.manualAcceptedAt = 100
+        return value
+    }
+    let refused = fixture()
+    #expect(throws: (any Error).self) { try refused.apply() }
+    #expect(refused.now >= 30 && refused.now < 30.1)
+    #expect(refused.writes.map(\.0) == ["Ftst"])
+    let lost = fixture()
+    #expect(throws: ControlError.restorationUnverified) {
+        try lost.apply(check: { if lost.now >= 11 { lost.put("Ftst", 0, "ui8 ") } })
+    }
+    #expect(lost.now < 11.2 && lost.writes.map(\.0) == ["Ftst"])
+}
+
+@Test func briefMinorityDropoutHoldsTheLastUsableValueWithinTheAgeLimit() throws {
+    let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+    fixture.put("Tg0D", 70, "flt ")
+    let reader = SMCReader(transport: fixture, clock: { fixture.now })
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: reader.read)
+    let sampler = try HardwareSnapshotReader(device: device, reader: reader, clock: { fixture.now })
+    func peak() throws -> Double { try sampler.snapshot().value(.gpuPeak, now: fixture.now) }
+    #expect(try peak() == 70)
+    fixture.put("Tg0D", -3.15, "flt ")
+    fixture.now += 1; #expect(try peak() == 70)
+    fixture.now += 1; #expect(try peak() == 70)
+    fixture.now += 1 // Last usable value is now three seconds old.
+    let lost = try sampler.snapshot()
+    #expect(throws: ControlError.sensorUnavailable(.gpuPeak)) { try lost.value(.gpuPeak, now: fixture.now) }
+    #expect(throws: Never.self) { try lost.value(.cpuPeak, now: fixture.now) }
+    fixture.put("Tg0D", 72, "flt "); #expect(try peak() == 72)
+}
+@Test func majorityAndSingleMemberDropoutsAreNeverHeld() throws {
+    let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+    let reader = SMCReader(transport: fixture, clock: { fixture.now })
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: reader.read)
+    let sampler = try HardwareSnapshotReader(device: device, reader: reader, clock: { fixture.now })
+    _ = try sampler.snapshot()
+    for key in ["Tg05", "Tg0D", "Tg0L", "Tg01", "Tg0V", "Ts0P"] { fixture.put(key, -3.15, "flt ") }
+    fixture.now += 0.5
+    let snapshot = try sampler.snapshot()
+    #expect(throws: ControlError.sensorUnavailable(.gpuPeak)) { try snapshot.value(.gpuPeak, now: fixture.now) }
+    #expect(throws: ControlError.sensorUnavailable(.trackpad)) { try snapshot.value(.trackpad, now: fixture.now) }
+}
+
+@Test func onlyAnUnpoweredGPUGroupCountsAsPowerDown() throws {
+    let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+    let reader = SMCReader(transport: fixture, clock: { fixture.now })
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: reader.read)
+    let keys = try #require(device.mappings.first { $0.role == .gpuPeak }).keys
+    let sampler = try HardwareSnapshotReader(device: device, reader: reader, clock: { fixture.now })
+    func poweredDown(_ values: [Double]) throws -> Bool? {
+        for (key, value) in zip(keys, values) { fixture.put(key, value, "flt ") }
+        fixture.now += 5
+        return try sampler.snapshot().gpuPoweredDown
+    }
+    let unpowered = keys.indices.map { $0 == 0 ? 0 : $0 == 1 ? -0.7 : -3.15 }
+    #expect(try poweredDown(keys.map { _ in 45 }) == false)
+    #expect(try poweredDown(unpowered) == true)
+    #expect(try poweredDown([-3.15] + keys.dropFirst().map { _ in 45 }) == false)
+    #expect(try poweredDown([200] + unpowered.dropFirst()) == false)
+    #expect(try poweredDown([-40] + unpowered.dropFirst()) == false)
 }

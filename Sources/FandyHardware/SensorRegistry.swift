@@ -1,5 +1,6 @@
 import Foundation
 import FandyCore
+import os
 public enum SensorReduction: String, Codable, Sendable { case average, maximum }
 public struct SensorMapping: Sendable {
     public var role: SensorRole
@@ -17,7 +18,8 @@ public struct SensorMapping: Sendable {
         return value.isFinite && value > 0 && value < 150
     }
     /// Every reviewed member is mandatory; incomplete groups never become partial averages.
-    public func reading(sequence: UInt64, qualified: Bool, now: Double,
+    /// A held member keeps its original timestamp, so normal staleness limits still apply.
+    public func reading(sequence: UInt64, qualified: Bool, now: Double, held: Set<String> = [],
                         read: (String) throws -> DiscoveredSensor) -> SensorReading {
         var values: [Double] = [], earliest = now
         guard !keys.isEmpty, Set(keys).count == keys.count else {
@@ -28,7 +30,7 @@ public struct SensorMapping: Sendable {
                   sample.type == (types[key] ?? "flt "),
                   sample.size == (sample.type == "sp78" ? 2 : 4), sample.bytes.count == sample.size,
                   let value = sample.value, value.isFinite, value > 0, value < 150,
-                  let completed = sample.sampledAt, completed.isFinite, completed >= now else {
+                  let completed = sample.sampledAt, completed.isFinite, completed >= now || held.contains(key) else {
                 return SensorReading(role, nil, at: now, sequence: sequence, health: .missing)
             }
             earliest = values.isEmpty ? completed : min(earliest, completed)
@@ -108,6 +110,11 @@ public final class HardwareSnapshotReader: @unchecked Sendable {
     private let verifiedRoles: Set<SensorRole>
     private var sequence: UInt64 = 0
     private let clock: () -> Double
+    private var lastUsable: [String: DiscoveredSensor] = [:]
+    private var loggedHolds: Set<String> = []
+    private let logger = Logger(subsystem: "is.dsr.fandy", category: "sensors")
+    /// Stay below the three-second sensor age limit enforced by SensorReading.
+    static let holdLimit = 2.5
     public init(device: ResolvedDevice? = nil, reader: SMCReader? = nil, clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) throws {
         let session = try reader ?? SMCReader()
         self.reader = session; self.clock = clock
@@ -117,18 +124,57 @@ public final class HardwareSnapshotReader: @unchecked Sendable {
     public func snapshot() throws -> HardwareSnapshot {
         try BackgroundWorkMetrics.shared.measure(.sampling) { try autoreleasepool { try acquireSnapshot() } }
     }
+    /// Mac15,6 GPU members briefly report impossible values such as -3.15 under load, one at
+    /// a time. Reuse the last usable value while most of the group is still fresh; a wider or
+    /// longer loss invalidates the group as before.
+    private func holdBriefDropouts(_ samples: inout [String: DiscoveredSensor], failures: [String: String], at now: Double) -> Set<String> {
+        var lost: Set<String> = []
+        for key in device.acquisitionKeys {
+            if let sample = samples[key], SensorMapping.usableTemperature(sample) { lastUsable[key] = sample } else { lost.insert(key) }
+        }
+        guard !lost.isEmpty else { loggedHolds = []; return [] }
+        var held: Set<String> = []
+        for mapping in device.mappings where verifiedRoles.contains(mapping.role) {
+            let missing = mapping.keys.filter(lost.contains)
+            guard !missing.isEmpty, missing.count * 2 < mapping.keys.count else { continue }
+            for key in missing {
+                guard let completed = lastUsable[key]?.sampledAt, now >= completed, now - completed <= Self.holdLimit else { continue }
+                held.insert(key)
+            }
+        }
+        let unlogged = held.subtracting(loggedHolds)
+        loggedHolds = held
+        if !unlogged.isEmpty {
+            let detail = unlogged.sorted().map { $0 + "=" + (failures[$0] ?? samples[$0]?.value.map { String($0) } ?? "undecodable") }
+            logger.notice("Holding last usable value for \(detail.joined(separator: ","), privacy: .public)")
+        }
+        for key in held { samples[key] = lastUsable[key] }
+        return held
+    }
+    /// An unpowered Mac15,6 GPU reads exactly zero or a small negative offset across its group.
+    /// Failed, undecodable or implausibly hot members are faults and never count as power-down.
+    private func gpuPoweredDown(_ samples: [String: DiscoveredSensor]) -> Bool {
+        guard let mapping = device.mappings.first(where: { $0.role == .gpuPeak && verifiedRoles.contains($0.role) }) else { return false }
+        let unusable = mapping.keys.filter { key in samples[key].map { !SensorMapping.usableTemperature($0) } ?? true }
+        return unusable.count * 2 >= mapping.keys.count && unusable.allSatisfy { key in
+            guard let sample = samples[key], sample.error == nil, let value = sample.value,
+                  SMCDecoder.decode(type: sample.type, bytes: sample.bytes) == value else { return false }
+            return value <= 0 && value > -10
+        }
+    }
     private func acquireSnapshot() throws -> HardwareSnapshot {
         lock.lock(); defer { lock.unlock() }
         sequence += 1
         let started = clock()
         // Cache each key once per acquisition; averages and maxima can have independent groups.
-        var samples: [String: DiscoveredSensor] = [:]
+        var samples: [String: DiscoveredSensor] = [:], failures: [String: String] = [:]
         for key in device.acquisitionKeys {
-            samples[key] = try? reader.read(key)
+            do { samples[key] = try reader.read(key) } catch { failures[key] = String(describing: error) }
         }
+        let held = holdBriefDropouts(&samples, failures: failures, at: started)
         let sensors = device.mappings.map { mapping in
             mapping.reading(sequence: sequence, qualified: verifiedRoles.contains(mapping.role),
-                            now: started, read: { key in
+                            now: started, held: held, read: { key in
                 guard let sample = samples[key] else { throw HardwareError.invalidMetadata }; return sample
             })
         }
@@ -150,6 +196,7 @@ public final class HardwareSnapshotReader: @unchecked Sendable {
         }
         var snapshot = HardwareSnapshot(at: clock(), sensors: sensors, fans: fans, pressure: pressure)
         snapshot.fanHandoverActive = handover
+        snapshot.gpuPoweredDown = gpuPoweredDown(samples)
         return snapshot
     }
 }

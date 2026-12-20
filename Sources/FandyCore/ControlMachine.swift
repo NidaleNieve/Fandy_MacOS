@@ -12,6 +12,12 @@ public struct ControlMachine: Sendable {
     public private(set) var fault: String?
     public private(set) var percent: Double = 0
     public private(set) var automaticAtIdle = false
+    /// macOS controls the fans until the selected profile's sensors stay readable again.
+    public private(set) var awaitingSensors = false
+    /// Mac15,6 GPU sensors flicker for tens of seconds while macOS powers the GPU down.
+    public static let sensorRecovery = 30.0
+    private var sensorsReadableSince: Double?
+    private var heldControl = false
     private var governor = DemandGovernor()
     private var ordinaryAverage = TimeWeightedDemand()
     private var seedFromObservation = true
@@ -45,7 +51,9 @@ public struct ControlMachine: Sendable {
         try profile.validate() // Invalid edits never replace the running configuration.
         guard generation < UInt64.max else { throw ControlError.staleSession }
         generation += 1
-        let wasSameCustom = selected.id == profile.id && state == .customActive
+        let wasSameCustom = selected.id == profile.id && state == .customActive && !awaitingSensors
+        awaitingSensors = false; sensorsReadableSince = nil
+        if !wasSameCustom { heldControl = false }
         selected = profile; fault = nil; restorationIsFault = false
         zeroSince = nil; demandSince = nil; automaticAtIdle = false
         if profile.kind == .system { state = .restoringSystem; return .restore(generation: generation) }
@@ -58,10 +66,36 @@ public struct ControlMachine: Sendable {
     public mutating func fail(_ error: Error) -> ControlEffect {
         generation &+= 1
         fault = error.localizedDescription; selected = BuiltInProfiles.system; state = .restoringSystem
+        awaitingSensors = false; sensorsReadableSince = nil; heldControl = false
         restorationIsFault = true; automaticAtIdle = false; healthyCount = 0; lastHealthySample = nil
         ordinaryAverage.reset(); seedFromObservation = true; guardReading = nil
         transitionReason = "Failure: " + error.localizedDescription
         return .restore(generation: generation)
+    }
+    /// An idle Mac can power the GPU down and lose its whole sensor group. Hand the fans to
+    /// macOS but keep the selection. Returns nil when there is no active control to pause.
+    public mutating func pauseForGPUPowerDown() -> ControlEffect? {
+        guard selected.kind == .custom, heldControl, !awaitingSensors,
+              state == .customActive || state == .initializingCustom, generation < UInt64.max else { return nil }
+        generation += 1
+        awaitingSensors = true; sensorsReadableSince = nil
+        automaticAtIdle = false; zeroSince = nil; demandSince = nil; guardReading = nil
+        ordinaryAverage.reset(); state = .restoringSystem
+        transitionReason = "Waiting for GPU sensors"
+        return .restore(generation: generation)
+    }
+    private mutating func awaitSensors(_ snapshot: HardwareSnapshot, now: Double) -> ControlEffect {
+        do { try snapshot.validate(now: now, required: selected.requiredSensors(chipPolicy: chipPolicy)) }
+        catch ControlError.sensorUnavailable { sensorsReadableSince = nil; return .none }
+        catch { return fail(error) }
+        let since = sensorsReadableSince ?? now
+        sensorsReadableSince = since
+        if now - since >= Self.sensorRecovery {
+            awaitingSensors = false; sensorsReadableSince = nil
+            healthyCount = 0; lastHealthySample = nil; state = .initializingCustom
+            transitionReason = "GPU sensors readable"
+        }
+        return .none
     }
     /// A failed read triggers handback only for active control or a pending release.
     public mutating func observationFailed(_ error: Error, restoration: RestorationReport? = nil) -> ControlEffect {
@@ -74,6 +108,7 @@ public struct ControlMachine: Sendable {
     public mutating func step(_ snapshot: HardwareSnapshot, now: Double) -> ControlEffect {
         if state == .restoringSystem || state == .fault { return .restore(generation: generation) }
         guard selected.kind != .system else { return .none }
+        if awaitingSensors { return awaitSensors(snapshot, now: now) }
         do {
             let demand = try ProfileEngine().evaluate(selected, snapshot: snapshot, now: now, chipPolicy: chipPolicy)
             lastDemand = demand
@@ -114,14 +149,14 @@ public struct ControlMachine: Sendable {
         } catch { return fail(error) }
     }
     public mutating func applied(generation reply: UInt64) {
-        guard reply == generation, selected.kind != .system, !automaticAtIdle, state != .fault, state != .restoringSystem else { return }
-        state = .customActive
+        guard reply == generation, selected.kind != .system, !automaticAtIdle, !awaitingSensors, state != .fault, state != .restoringSystem else { return }
+        state = .customActive; heldControl = true
     }
     public mutating func restored(generation reply: UInt64, verified: Bool) {
         guard reply == generation else { return }
         guard verified else { state = .fault; fault = ControlError.restorationUnverified.localizedDescription; return }
         governor.reset(); percent = 0; seedFromObservation = true
-        if automaticAtIdle && selected.kind != .system { state = .customActive }
+        if (automaticAtIdle || awaitingSensors) && selected.kind != .system { state = .customActive; heldControl = true }
         else { state = .system; if !restorationIsFault || fault == ControlError.restorationUnverified.localizedDescription { fault = nil } }
     }
 }

@@ -15,6 +15,7 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
     private var interface: FanInterface? { device.fanInterface }
     private var sampler: HardwareSnapshotReader?
     private var ownsForceTest = false
+    private var forceTestPending = false
     private var transactionToken: HardwareOperationFence.Token?
     private(set) var transitions: [FanTransition] = []
     private var controlRequirements: Set<SensorRole> = []
@@ -90,13 +91,14 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
     func finishAutomaticRestoration() throws {
         guard let interface else { throw ControlError.hardwareUnqualified }
         guard interface.forceTestAvailable else { return }
-        let flag = try reader.read("Ftst")
-        try FanInterface.validateFlag(flag)
-        if flag.value != 0 { try interface.writeForceTest(false, metadata: flag, transport: self) }
-        let observed = try reader.read("Ftst")
-        try FanInterface.validateFlag(observed)
-        guard observed.value == 0 else { throw ControlError.restorationUnverified }
-        ownsForceTest = false
+        func flag() throws -> DiscoveredSensor {
+            let value = try reader.read("Ftst"); try FanInterface.validateFlag(value); return value
+        }
+        try FanHandover.releaseFlag(requestPending: forceTestPending, clock: { ProcessInfo.processInfo.systemUptime },
+            read: { try flag().value == 1 },
+            clear: { [self] in try interface.writeForceTest(false, metadata: flag(), transport: self) },
+            pause: { Thread.sleep(forTimeInterval: 0.05) })
+        ownsForceTest = false; forceTestPending = false
     }
     func setControlRequirements(_ required: Set<SensorRole>) { controlRequirements = required }
     func normalizedTargets(_ targets: [FanTarget]) throws -> [FanTarget] {
@@ -123,10 +125,12 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
                 let snapshot = try sampler.snapshot(), now = ProcessInfo.processInfo.systemUptime
                 try snapshot.validate(now: now, required: controlRequirements)
 
-            }, cancelled: { [self] in try cancellation.require(token) }, pause: { Thread.sleep(forTimeInterval: 0.05) })
+            }, cancelled: { [self] in try cancellation.require(token) },
+            handoverRequested: { [self] in forceTestPending = true }, trace: { [commandLog] step in commandLog.notice("Reference transaction \(step, privacy: .public)") }, pause: { Thread.sleep(forTimeInterval: 0.05) })
         if interface.forceTestAvailable {
             let flag = try reader.read("Ftst"); try FanInterface.validateFlag(flag)
             ownsForceTest = flag.value == 1
+            if ownsForceTest { forceTestPending = false }
         }
     }
     func applyValidatedTargets(_ targets: [FanTarget]) throws {

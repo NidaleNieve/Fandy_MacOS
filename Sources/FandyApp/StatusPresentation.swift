@@ -100,6 +100,7 @@ extension AppModel {
         return "Simulation · \(controlStatus)"
     }
     private var controlStatus: String {
+        if machine.awaitingSensors && machine.state == .customActive { return "\(machine.selected.name) · Apple auto until GPU sensors return" }
         if machine.automaticAtIdle && machine.state == .customActive { return "\(machine.selected.name) · Apple auto at idle" }
         return switch machine.state {
         case .system: "System"

@@ -13,7 +13,7 @@ public struct ControlDiagnostic: Codable, Sendable {
         profileDemand = machine.lastDemand?.profilePercent; rawGuardDemand = machine.guardReading?.rawPercent
         enforcedGuardDemand = machine.guardReading?.enforcedPercent; governedPercent = machine.percent
         byCurve = machine.lastDemand?.byCurve; automaticAtIdle = machine.automaticAtIdle; state = machine.state; reason = machine.transitionReason
-        targets = machine.state == .customActive && !machine.automaticAtIdle ? snapshot.fans.compactMap { fan in
+        targets = machine.state == .customActive && !machine.automaticAtIdle && !machine.awaitingSensors ? snapshot.fans.compactMap { fan in
             (try? fan.rpm(percent: machine.percent)).map { FanTarget(fan.id, $0) }
         } : []
     }

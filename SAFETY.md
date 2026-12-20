@@ -8,7 +8,7 @@ During manual control, 0% means a fan's reported minimum RPM; Max uses its repor
 
 Demand is the maximum of enabled curves, minimum airflow and an optional temperature target. There is no hidden temperature-triggered maximum-fan override. Serious, critical or unknown thermal pressure releases control directly to macOS. Fandy does not change clocks, power limits or thermal services.
 
-Required chip readings remain mandatory when a chip curve is disabled. Missing or stale readings, invalid metadata, conflicting ownership and failed transactions trigger handback. CPU/GPU averages are estimates; Top proximity is a chassis proxy. See [Compatibility](docs/COMPATIBILITY.md).
+Required chip readings remain mandatory when a chip curve is disabled. Missing or stale readings, invalid metadata, conflicting ownership and failed transactions trigger handback. A brief unusable read of a minority of a group keeps its last value for up to 2.5 seconds. When macOS powers the GPU down, handback keeps the selected profile and resumes it after 30 seconds of complete readings. CPU/GPU averages are estimates; Top proximity is a chassis proxy. See [Compatibility](docs/COMPATIBILITY.md).
 
 ## Response and idle
 
@@ -28,4 +28,4 @@ A dead, suspended or kernel-blocked helper cannot run its watchdog. launchd reco
 
 ## Hardware coverage
 
-Physically tested on M2 Pro and M5 Pro MacBook Pros. Other M1–M5 variants use reference adapters and runtime checks. AppleSMC fan control is undocumented; app testing does not certify sensor accuracy or every failure case. Software fixtures cover command handling, not physical compatibility. Changes to hardware transactions follow [Hardware testing](docs/HARDWARE_GATES.md).
+Physically tested on M2 Pro, M3 Pro and M5 Pro MacBook Pros. Other M1–M5 variants use reference adapters and runtime checks. AppleSMC fan control is undocumented; app testing does not certify sensor accuracy or every failure case. Software fixtures cover command handling, not physical compatibility. Changes to hardware transactions follow [Hardware testing](docs/HARDWARE_GATES.md).

@@ -59,6 +59,16 @@ public struct HelperSafety: Sendable {
         return safe
     }
     public func expired(at now: Double) -> Bool { lease.map { !now.isFinite || now < $0.renewedAt || now - $0.renewedAt >= timeout || ($0.expiresAt.map { now >= $0 || !$0.isFinite } ?? false) } ?? false }
+    /// Longest first acquisition that can be credited to a lease.
+    public static let acquisitionLimit = 21.0
+    /// The controller cannot renew while its first targets are being acquired. Credit that
+    /// bounded wait once; the adapter already aborts on disconnect, cancellation or release.
+    public mutating func creditAcquisition(from started: Double, to now: Double) throws {
+        guard var current = lease, !restoring, !expired(at: started), now.isFinite, now >= started,
+              now - started <= Self.acquisitionLimit,
+              current.expiresAt.map({ now < $0 }) ?? true else { throw ControlError.staleSession }
+        current.renewedAt = now; lease = current
+    }
     /// Recheck after returning from any potentially blocking hardware adapter.
     public func requireLiveLease(at now: Double) throws {
         guard lease != nil, !restoring, !expired(at: now) else { throw ControlError.staleSession }
@@ -131,6 +141,8 @@ public struct HelperStatus: Codable, Sendable {
     public var fanInterface: HelperFanInterface? = nil
     public var bootstrap: HelperBootstrapStatus? = nil
     public var chipGuard: ChipGuardReading? = nil
+    /// A GPU power-down ended the last lease; cleared by a new lease or a requested release.
+    public var gpuPowerLoss: Bool? = nil
     public var helperBuild: String?
     public var version: Int = Wire.version
     public var automaticVerified: Bool

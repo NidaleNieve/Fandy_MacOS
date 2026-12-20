@@ -25,6 +25,10 @@ public final class HelperCoordinator: @unchecked Sendable {
     public var requiresFrequentWatchdog: Bool { safety.lease != nil || safety.restoring }
     /// Active expiry/release decisions run every 100ms; watchdog SMC acquisition is bounded to 2Hz.
     private let watchdogObservationInterval = 0.5
+    private var reclaimedAt: Double?
+    private var gpuPowerLoss = false
+    /// A second firmware reclaim within this interval ends control instead of contesting it.
+    static let reclaimInterval = 30.0
     public private(set) var powerSuspended = false
     private var fault: String?
     private var restoration: RestorationReport?
@@ -44,9 +48,10 @@ public final class HelperCoordinator: @unchecked Sendable {
         }
     }
     @discardableResult public func startup() -> Bool {
-        let result = restore(); startupRestoration = restoration; return result
+        let result = release(); startupRestoration = restoration; return result
     }
-    @discardableResult public func restore() -> Bool {
+    @discardableResult public func restore() -> Bool { gpuPowerLoss = false; return release() }
+    private func release() -> Bool {
         guard writesPermitted else {
             safety.revoke(); fault = ControlError.hardwareUnqualified.localizedDescription
             return false
@@ -60,7 +65,7 @@ public final class HelperCoordinator: @unchecked Sendable {
         }
         catch { safety.restorationFinished(false); fault = error.localizedDescription; event("Automatic restoration unverified: \(error.localizedDescription)"); return false }
     }
-    public func powerTransition() { healthy = 0; samples = []; freshness = SensorFreshnessMonitor(); _ = restore() }
+    public func powerTransition() { healthy = 0; samples = []; freshness = SensorFreshnessMonitor(); _ = release() }
     public func systemWillSleep() {
         guard !powerSuspended else { return }
         powerSuspended = true; powerTransition()
@@ -74,10 +79,15 @@ public final class HelperCoordinator: @unchecked Sendable {
         guard !powerSuspended else { throw ControlError.helperUnavailable }
         do {
         let snapshot = try read()
-        try recordHealthy(snapshot)
+        do { try recordHealthy(snapshot) } catch { notePowerLoss(error, snapshot); throw error }
         lastAcquisition = snapshot
         return snapshot
         } catch { healthy = 0; samples = []; lastAcquisition = nil; throw error }
+    }
+    private func notePowerLoss(_ error: Error, _ snapshot: @autoclosure () -> HardwareSnapshot?) {
+        guard case ControlError.sensorUnavailable(let role) = error, SensorRole.gpu.contains(role),
+              snapshot()?.gpuPoweredDown == true else { return }
+        gpuPowerLoss = true
     }
     private func recordHealthy(_ snapshot: HardwareSnapshot) throws {
         samples.append(snapshot); samples = Array(samples.filter { clock() - $0.sampledAt <= 3 }.suffix(32))
@@ -112,7 +122,9 @@ public final class HelperCoordinator: @unchecked Sendable {
             } else { snapshot = try acquire() }
             if safety.lease != nil {
                 try safety.requireLiveLease(at: clock())
-                guard snapshot.fans.allSatisfy({ fan in targets.isEmpty ? fan.mode.isAutomatic : ownsTarget(fan) }) else { throw ControlError.restorationUnverified }
+                if try !yieldReclaimedFans(snapshot) {
+                    guard snapshot.fans.allSatisfy({ fan in targets.isEmpty ? fan.mode.isAutomatic : ownsTarget(fan) }) else { throw ControlError.restorationUnverified }
+                }
             }
             if safety.lease == nil {
                 let automatic = !safety.restoring && snapshot.appleOwnershipObserved
@@ -120,14 +132,15 @@ public final class HelperCoordinator: @unchecked Sendable {
                 fault = automatic ? nil : ControlError.restorationUnverified.localizedDescription
             }
             var status = HelperStatus(automaticVerified: safety.systemVerified, manualQualified: qualified, snapshot: snapshot, fault: fault, capabilities: capabilities, restoration: restoration, startupRestoration: startupRestoration)
-            status.transitions = io.transitions; return status
+            status.transitions = io.transitions; status.gpuPowerLoss = gpuPowerLoss; return status
         } catch {
             lastAcquisition = nil
-            if safety.lease != nil { _ = restore() }
+            if safety.lease != nil { event("Held observation failed: \(String(reflecting: error))"); _ = release() }
             else { safety.observationFailed() }
             // Preserve temperature monitoring while discarding invalid ownership evidence.
             observedSnapshot?.fans = []
-            return HelperStatus(automaticVerified: safety.systemVerified, manualQualified: qualified, snapshot: observedSnapshot, fault: error.localizedDescription, capabilities: capabilities, restoration: restoration, startupRestoration: startupRestoration)
+            var status = HelperStatus(automaticVerified: safety.systemVerified, manualQualified: qualified, snapshot: observedSnapshot, fault: error.localizedDescription, capabilities: capabilities, restoration: restoration, startupRestoration: startupRestoration)
+            status.gpuPowerLoss = gpuPowerLoss; return status
         }
     }
     private func observationStatus() -> HelperStatus {
@@ -167,7 +180,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             }
         }
         let lease = try safety.begin(owner: owner, generation: request.generation, required: request.required, snapshot: snapshot, now: clock(), qualification: qualifying)
-        leaseFans = snapshot.fans
+        leaseFans = snapshot.fans; gpuPowerLoss = false
         return lease
     }
     public func apply(_ request: TargetRequest, owner: UUID) throws {
@@ -177,6 +190,7 @@ public final class HelperCoordinator: @unchecked Sendable {
                   samples.contains(where: { $0.id == request.snapshotID && clock() - $0.sampledAt <= 3 }) else { throw ControlError.malformedMessage }
             let observationStarted = clock()
             let snapshot = try acquire()
+            _ = try yieldReclaimedFans(snapshot)
             let alreadyHoldingTargets = !targets.isEmpty
             if !targets.isEmpty {
                 guard snapshot.fans.allSatisfy({ ownsTarget($0) }) else { throw ControlError.restorationUnverified }
@@ -203,7 +217,9 @@ public final class HelperCoordinator: @unchecked Sendable {
             }
             try safety.requireLiveLease(at: clock())
             io.setControlRequirements(safety.lease?.required ?? [])
+            let acquisitionStarted = clock()
             try FanRestoration.apply(validated, using: io)
+            if targets.isEmpty { try safety.creditAcquisition(from: acquisitionStarted, to: clock()) }
             try safety.requireLiveLease(at: clock())
             let completed = try acquire() // Required sensors and bounds must still be healthy after I/O.
             try safety.requireLiveLease(at: clock())
@@ -216,9 +232,25 @@ public final class HelperCoordinator: @unchecked Sendable {
                 lastWatchdogObservationAt = max(lastWatchdogObservationAt ?? observationStarted, observationStarted)
             }
         } catch {
-            if safety.lease?.owner == owner { _ = restore() }
+            event("Target request failed: \(String(reflecting: error))"); notePowerLoss(error, try? read())
+            if safety.lease?.owner == owner { _ = release() }
             throw error
         }
+    }
+    /// Without the global handover, firmware can return directly controlled fans to its
+    /// protected System mode, for example after the display sleeps. Release every fan but keep
+    /// the lease, so the controller's next request reacquires through the handover.
+    private func yieldReclaimedFans(_ snapshot: HardwareSnapshot) throws -> Bool {
+        guard safety.lease != nil, !targets.isEmpty, snapshot.fanHandoverActive == false,
+              snapshot.fans.contains(where: { $0.mode == .system }),
+              snapshot.fans.allSatisfy({ $0.mode == .system || ownsTarget($0) }) else { return false }
+        let now = clock()
+        if let last = reclaimedAt, now - last < Self.reclaimInterval { throw ControlError.restorationUnverified }
+        guard try FanRestoration.report(using: io).verified else { throw ControlError.restorationUnverified }
+        reclaimedAt = now
+        targets = []; lastRequestedTargets = []; targetsStartedAt = nil
+        event("macOS reclaimed the fans; waiting for the controller to reacquire them")
+        return true
     }
     private func ownsTarget(_ fan: Fan) -> Bool {
         guard fan.mode == .manual, let observed = fan.targetRPM,
@@ -227,6 +259,7 @@ public final class HelperCoordinator: @unchecked Sendable {
     }
     private func validateHeldObservation(_ snapshot: HardwareSnapshot) throws {
         try safety.requireLiveLease(at: clock())
+        if try yieldReclaimedFans(snapshot) { return }
         if targets.isEmpty {
             guard snapshot.appleOwnershipObserved else { throw ControlError.restorationUnverified }
             return
@@ -248,13 +281,13 @@ public final class HelperCoordinator: @unchecked Sendable {
         }
         return result
     }
-    public func disconnected(owner: UUID) { if safety.disconnect(owner: owner) { event("Controller disconnected"); _ = restore() } }
-    public func reject(owner: UUID) { if safety.lease?.owner == owner { _ = restore() } }
+    public func disconnected(owner: UUID) { if safety.disconnect(owner: owner) { event("Controller disconnected"); _ = release() } }
+    public func reject(owner: UUID) { if safety.lease?.owner == owner { _ = release() } }
     public func watchdog() {
         guard !powerSuspended else { return }
         guard writesPermitted else { return }
-        if safety.expired(at: clock()) { event("Heartbeat expired"); _ = restore(); return }
-        if safety.restoring { _ = restore(); return }
+        if safety.expired(at: clock()) { event("Heartbeat expired"); _ = release(); return }
+        if safety.restoring { _ = release(); return }
         guard safety.lease != nil else { return }
         do {
             let now = clock()
@@ -269,6 +302,6 @@ public final class HelperCoordinator: @unchecked Sendable {
             // acquire() checks full required sensor membership and thermal pressure.
             // The watchdog can revoke control, never raise a profile's fan demand.
 
-        } catch { _ = restore() }
+        } catch { event("Held observation failed: \(String(reflecting: error))"); _ = release() }
     }
 }
