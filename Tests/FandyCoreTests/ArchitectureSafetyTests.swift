@@ -45,6 +45,20 @@ private func delayedCoordinator(_ spy: FanSpy, stage: HardwareStage = .qualified
     return (coordinator, lease, owner)
 }
 
+@Test func requestsWithoutTheLeaseAreRejectedBeforeTouchingHardwareOrState() throws {
+    let spy = FanSpy(); var reads = 0
+    let (coordinator, lease, owner) = try delayedCoordinator(spy) { reads += 1 }
+    let snapshot = try #require(coordinator.status().snapshot), other = UUID()
+    let targets = [FanTarget(0, 4000), FanTarget(1, 4000)]
+    reads = 0; spy.calls = []
+    #expect(throws: ControlError.staleSession) {
+        try coordinator.apply(TargetRequest(leaseID: lease.id, generation: 1, snapshotID: snapshot.id, targets: targets), owner: other)
+    }
+    #expect(throws: ControlError.staleSession) { try coordinator.begin(LeaseRequest(generation: 2, required: []), owner: other) }
+    #expect(reads == 0 && spy.calls.isEmpty && coordinator.leaseOwner == owner)
+    try coordinator.apply(TargetRequest(leaseID: lease.id, generation: 1, snapshotID: snapshot.id, targets: targets), owner: owner)
+}
+
 @Test func returningLateReadCannotWritePastHeartbeatOrQualificationDeadline() throws {
     for stage in [HardwareStage.qualifiedControl, .curveQualification] {
         let spy = FanSpy(); var delay = false

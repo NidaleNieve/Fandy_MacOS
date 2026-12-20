@@ -117,3 +117,17 @@ import FandyCore
     model.refreshHelperSetup()
     #expect(model.helperRegistrationText == "Helper not installed")
 }
+
+@MainActor @Test func failedHandbackBlocksReplacementUnlessTheHelperCannotHoldFans() {
+    let unavailable = HelperFailure(kind: .serviceUnavailable, domain: "test", code: 1, operation: "restore")
+    let timeout = HelperFailure(kind: .timeout, domain: "test", code: 1, operation: "restore")
+    func allowed(_ error: Error, _ allowUnavailable: Bool, _ bootstrapFailed: Bool) -> Bool {
+        HelperManager.canReplace(afterHandbackFailure: error, allowUnavailable: allowUnavailable, bootstrapFailed: bootstrapFailed)
+    }
+    for error in [unavailable, ControlError.helperUnavailable] as [Error] {
+        #expect(!allowed(error, false, false)); #expect(allowed(error, true, false))
+    }
+    for error in [timeout, ControlError.restorationUnverified] as [Error] {
+        #expect(!allowed(error, true, false)); #expect(allowed(error, false, true))
+    }
+}

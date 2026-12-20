@@ -50,7 +50,7 @@ struct ConfigurationSettings: View {
         UpdateSettings(model: model)
         Section("Configuration Files") {
             HStack { Button("Export All Settings…") { exportFile() }; Button("Import All Settings…") { importFile() } }
-            Text("Includes profiles, schedules, pauses and preferences. Import replaces the entire configuration and returns fans to System. Timers, watched processes and hardware authority are excluded.").font(.caption).foregroundStyle(.secondary)
+            Text("Includes profiles, schedules, pauses, activation rules and preferences. Import replaces the entire configuration and returns fans to System. Running timers, currently watched processes and hardware authority are excluded.").font(.caption).foregroundStyle(.secondary)
         }
         .alert("Replace All Settings?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) { incoming = nil }
@@ -85,7 +85,7 @@ struct ConfigurationSettings: View {
                     let data = try await Task.detached { try ProfileStore.readBounded(url) }.value
                     let config = try ConfigurationInterchange.decode(data)
                     incoming = data
-                    importSummary = "Replace your current configuration with \(config.profiles.count) profiles, \(config.automation.periods.count) schedule ranges and \(config.automation.pauses.count) pauses?"
+                    importSummary = config.replacementSummary
                     confirming = true
                 } catch { model.draftError = "Import rejected: \(error.localizedDescription)" }
             }

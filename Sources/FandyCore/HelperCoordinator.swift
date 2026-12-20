@@ -150,6 +150,7 @@ public final class HelperCoordinator: @unchecked Sendable {
         guard qualified, capabilities.permits(required: request.required) else { throw ControlError.hardwareUnqualified }
         try requireExclusive()
         guard request.version == Wire.version, request.required.count <= SensorRole.allCases.count else { throw ControlError.malformedMessage }
+        guard safety.lease == nil else { throw ControlError.staleSession }
         let snapshot = try acquire()
         guard healthy >= (request.required.isEmpty ? 1 : 5) else { throw ControlError.invalidSnapshot }
         guard snapshot.appleOwnershipObserved else { throw ControlError.restorationUnverified }
@@ -175,6 +176,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             try requireExclusive()
             guard qualified, request.version == Wire.version,
                   samples.contains(where: { $0.id == request.snapshotID && clock() - $0.sampledAt <= 3 }) else { throw ControlError.malformedMessage }
+            guard safety.lease?.owner == owner else { throw ControlError.staleSession }
             let observationStarted = clock()
             let snapshot = try acquire()
             let alreadyHoldingTargets = !targets.isEmpty

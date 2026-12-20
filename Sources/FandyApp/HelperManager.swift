@@ -107,15 +107,20 @@ import FandyHardware
         }
     }
     static func unregisterService() async throws { try await lifecycle.run { try await unregister(service: service) } }
+    /// A failed handback normally blocks replacement. Continue only when the caller allows an
+    /// unreachable helper, or when the helper never started and so holds no fans.
+    static func canReplace(afterHandbackFailure error: Error, allowUnavailable: Bool, bootstrapFailed: Bool) -> Bool {
+        if bootstrapFailed { return true }
+        guard allowUnavailable else { return false }
+        return error as? ControlError == .helperUnavailable || (error as? HelperFailure)?.kind == .serviceUnavailable
+    }
     /// One serialized replacement, with handback before removal of a reachable controller.
     static func replace(client: FanXPCClient, allowUnavailable: Bool = false, bootstrapFailed: Bool = false) async throws {
         try await lifecycle.run {
             try validateCurrentInstallation()
             if service.status == .enabled {
                 do { try await client.restoreAutomatic() }
-                catch let failure as HelperFailure where allowUnavailable && failure.kind == .serviceUnavailable { }
-                catch ControlError.helperUnavailable where allowUnavailable { }
-                catch { guard bootstrapFailed else { throw error } }
+                catch { guard canReplace(afterHandbackFailure: error, allowUnavailable: allowUnavailable, bootstrapFailed: bootstrapFailed) else { throw error } }
                 try await unregister(service: service)
             }
             client.disconnectForRecoveryTest()

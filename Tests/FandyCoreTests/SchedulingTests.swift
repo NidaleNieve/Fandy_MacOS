@@ -198,3 +198,18 @@ private func date(_ value: String) -> Date { ISO8601DateFormatter().date(from: v
     }
     #expect(!ScheduleEngine.hasActivity(in: config, after: date("2026-10-12T02:25:00Z"), before: date("2026-10-12T03:00:00Z"), calendar: utc))
 }
+
+@Test func importSummariesNameEverythingTheFileChanges() throws {
+    let custom = BuiltInProfiles.gaming.duplicated()
+    func decoded(_ profile: Profile, _ config: AutomationConfiguration) throws -> ScheduledProfileBundle {
+        try ScheduledProfileInterchange.decode(ScheduledProfileInterchange.encode(profile, automation: config), existingCount: 6)
+    }
+    #expect(try decoded(custom, .init()).reviewSummary == nil)
+    var config = AutomationConfiguration(); config.periods = [period("gaming")]
+    config.activationDefaults = ["gaming": ProfileActivationDefault()]
+    #expect(try decoded(BuiltInProfiles.gaming, config).reviewSummary == "This file contains 1 built-in profile replacement, 1 schedule range, and 1 activation rule.")
+    config.preferences.automaticUpdates = false
+    let summary = PortableConfiguration(profiles: BuiltInProfiles.all, automation: config).replacementSummary
+    #expect(summary.contains("6 profiles, 1 schedule range, and 1 activation rule?"))
+    #expect(summary.contains("Automatic updates will be off and launch at login on."))
+}
