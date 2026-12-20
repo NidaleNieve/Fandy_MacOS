@@ -127,7 +127,7 @@ public final class HardwareSnapshotReader: @unchecked Sendable {
     /// Mac15,6 GPU members briefly report impossible values such as -3.15 under load, one at
     /// a time. Reuse the last usable value while most of the group is still fresh; a wider or
     /// longer loss invalidates the group as before.
-    private func holdBriefDropouts(_ samples: inout [String: DiscoveredSensor], failures: [String: String], at now: Double) -> Set<String> {
+    private func holdBriefDropouts(_ samples: inout [String: DiscoveredSensor], at now: Double) -> Set<String> {
         var lost: Set<String> = []
         for key in device.acquisitionKeys {
             if let sample = samples[key], SensorMapping.usableTemperature(sample) { lastUsable[key] = sample } else { lost.insert(key) }
@@ -149,8 +149,7 @@ public final class HardwareSnapshotReader: @unchecked Sendable {
         let unlogged = held.subtracting(loggedHolds)
         loggedHolds = held
         if !unlogged.isEmpty {
-            let detail = unlogged.sorted().map { $0 + "=" + (failures[$0] ?? samples[$0]?.value.map { String($0) } ?? "undecodable") }
-            logger.notice("Holding last usable value for \(detail.joined(separator: ","), privacy: .public)")
+            logger.notice("Holding last usable value for \(unlogged.sorted().joined(separator: ","), privacy: .public)")
         }
         for key in held { samples[key] = lastUsable[key] }
         return held
@@ -171,11 +170,11 @@ public final class HardwareSnapshotReader: @unchecked Sendable {
         sequence += 1
         let started = clock()
         // Cache each key once per acquisition; averages and maxima can have independent groups.
-        var samples: [String: DiscoveredSensor] = [:], failures: [String: String] = [:]
+        var samples: [String: DiscoveredSensor] = [:]
         for key in device.acquisitionKeys {
-            do { samples[key] = try reader.read(key) } catch { failures[key] = String(describing: error) }
+            samples[key] = try? reader.read(key)
         }
-        let held = holdBriefDropouts(&samples, failures: failures, at: started)
+        let held = holdBriefDropouts(&samples, at: started)
         let sensors = device.mappings.map { mapping in
             mapping.reading(sequence: sequence, qualified: verifiedRoles.contains(mapping.role),
                             now: started, held: held, read: { key in

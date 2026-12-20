@@ -59,10 +59,11 @@ public struct HelperSafety: Sendable {
         return safe
     }
     public func expired(at now: Double) -> Bool { lease.map { !now.isFinite || now < $0.renewedAt || now - $0.renewedAt >= timeout || ($0.expiresAt.map { now >= $0 || !$0.isFinite } ?? false) } ?? false }
-    /// Longest first acquisition that can be credited to a lease.
+    /// Longest acquisition that can be credited to a lease.
     public static let acquisitionLimit = 21.0
-    /// The controller cannot renew while its first targets are being acquired. Credit that
-    /// bounded wait once; the adapter already aborts on disconnect, cancellation or release.
+    /// The controller cannot renew while fans are being acquired, at first or after a firmware
+    /// reclaim. Credit each bounded wait; the adapter already aborts on disconnect,
+    /// cancellation or release.
     public mutating func creditAcquisition(from started: Double, to now: Double) throws {
         guard var current = lease, !restoring, !expired(at: started), now.isFinite, now >= started,
               now - started <= Self.acquisitionLimit,

@@ -15,7 +15,9 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
     private var interface: FanInterface? { device.fanInterface }
     private var sampler: HardwareSnapshotReader?
     private var ownsForceTest = false
-    private var forceTestPending = false
+    /// Starts true: an earlier helper can have died with a request the firmware has not shown yet,
+    /// so the first release always clears the flag.
+    private var forceTestPending = true
     private var transactionToken: HardwareOperationFence.Token?
     private(set) var transitions: [FanTransition] = []
     private var controlRequirements: Set<SensorRole> = []

@@ -202,6 +202,26 @@ private func delayedCoordinator(_ spy: FanSpy, stage: HardwareStage = .qualified
     }
 }
 
+@Test func reclaimLimitStartsOverWithEachLease() throws {
+    let spy = FanSpy(), owner = UUID()
+    let coordinator = HelperCoordinator(io: spy, capabilities: qualifiedCapabilities(), read: {
+        var value = spy.snapshot(); value.fanHandoverActive = false; return value
+    }, clock: { spy.now })
+    #expect(coordinator.startup())
+    let maximum = spy.fans.map { FanTarget($0.id, $0.maximumRPM) }
+    for generation in UInt64(1)...2 {
+        let lease = try coordinator.begin(LeaseRequest(generation: generation, required: []), owner: owner)
+        let snapshot = try #require(coordinator.status().snapshot)
+        try coordinator.apply(TargetRequest(leaseID: lease.id, generation: generation, snapshotID: snapshot.id, targets: maximum), owner: owner)
+        spy.now += 1
+        for index in spy.fans.indices { spy.fans[index].mode = .system; spy.fans[index].targetRPM = 0 }
+        coordinator.watchdog()
+        #expect(coordinator.leaseOwner == owner)
+        #expect(coordinator.restore() && coordinator.leaseOwner == nil)
+        spy.now += 1
+    }
+}
+
 private func gpuLost(_ snapshot: HardwareSnapshot) -> HardwareSnapshot {
     var value = snapshot; value.gpuPoweredDown = true
     value.sensors = value.sensors.map { SensorRole.gpu.contains($0.role) ? SensorReading($0.role, nil, at: $0.sampledAt, sequence: $0.sequence, health: .missing) : $0 }

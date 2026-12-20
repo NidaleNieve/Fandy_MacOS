@@ -27,7 +27,7 @@ public final class HelperCoordinator: @unchecked Sendable {
     private let watchdogObservationInterval = 0.5
     private var reclaimedAt: Double?
     private var gpuPowerLoss = false
-    /// A second firmware reclaim within this interval ends control instead of contesting it.
+    /// A second firmware reclaim of one lease within this interval ends control instead of contesting it.
     static let reclaimInterval = 30.0
     public private(set) var powerSuspended = false
     private var fault: String?
@@ -180,7 +180,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             }
         }
         let lease = try safety.begin(owner: owner, generation: request.generation, required: request.required, snapshot: snapshot, now: clock(), qualification: qualifying)
-        leaseFans = snapshot.fans; gpuPowerLoss = false
+        leaseFans = snapshot.fans; gpuPowerLoss = false; reclaimedAt = nil
         return lease
     }
     public func apply(_ request: TargetRequest, owner: UUID) throws {
@@ -239,7 +239,8 @@ public final class HelperCoordinator: @unchecked Sendable {
     }
     /// Without the global handover, firmware can return directly controlled fans to its
     /// protected System mode, for example after the display sleeps. Release every fan but keep
-    /// the lease, so the controller's next request reacquires through the handover.
+    /// the lease: a target request reacquires them through the handover, either the one in
+    /// progress or the controller's next one.
     private func yieldReclaimedFans(_ snapshot: HardwareSnapshot) throws -> Bool {
         guard safety.lease != nil, !targets.isEmpty, snapshot.fanHandoverActive == false,
               snapshot.fans.contains(where: { $0.mode == .system }),
@@ -249,7 +250,7 @@ public final class HelperCoordinator: @unchecked Sendable {
         guard try FanRestoration.report(using: io).verified else { throw ControlError.restorationUnverified }
         reclaimedAt = now
         targets = []; lastRequestedTargets = []; targetsStartedAt = nil
-        event("macOS reclaimed the fans; waiting for the controller to reacquire them")
+        event("macOS reclaimed the fans; released them for the next acquisition")
         return true
     }
     private func ownsTarget(_ fan: Fan) -> Bool {

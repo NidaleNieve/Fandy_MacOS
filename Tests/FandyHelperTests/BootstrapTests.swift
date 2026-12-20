@@ -70,6 +70,15 @@ func actualHelperBootstrapRestoresBeforeSensorDiscovery(_ identity: DeviceIdenti
     } else { #expect(!prior.contains { $0.1 == 6 }) }
 }
 
+@Test func firstReleaseClearsAHandoverRequestAnEarlierHelperMayHaveLeft() throws {
+    let identity = DeviceIdentity(model: "Mac15,6", chip: "Apple M3 Pro", appleSilicon: true)
+    let packets = StartupPackets(identity); packets.values["Ftst"] = ("ui8 ", 212, [0])
+    let hardware = try AppleFanHardware(reader: SMCReader(transport: packets), identity: identity)
+    // The root check rejects the clear in this unprivileged process, which shows that it is
+    // attempted although the flag reads 0.
+    #expect(throws: ControlError.unauthorized) { try hardware.finishAutomaticRestoration() }
+}
+
 @Test func transientStartupFailureCanRetryAfterWakeWithoutCreatingControl() async throws {
     let packets = StartupPackets(.init(model: "Mac14,9", chip: "Apple M2 Pro", appleSilicon: true))
     var attempts = 0
