@@ -212,6 +212,38 @@ public enum FanHandover {
     }
 }
 
+extension FanHandover {
+    /// Ftst writes are acknowledged asynchronously on some firmware: an accepted
+    /// write can still read back the previous value. Wait without reissuing it.
+    static func awaitFlag(deadline: Double, clock: () -> Double, cancelled: () throws -> Void,
+        read: () throws -> Bool, pause: () -> Void) throws {
+        guard deadline.isFinite else { throw ControlError.invalidNumber }
+        while true {
+            if try read() { return }
+            try cancelled()
+            pause()
+            guard clock().isFinite, clock() < deadline else { throw ControlError.staleSession }
+        }
+    }
+    /// Release the global flag. An unacknowledged request can surface after a clear
+    /// readback, so it is always followed by a clear write and a settling period.
+    public static func releaseFlag(requestPending: Bool, clock: () -> Double,
+        read: () throws -> Bool, clear: () throws -> Void, pause: () -> Void) throws {
+        let started = clock(), deadline = started + releaseBudget
+        guard deadline.isFinite else { throw ControlError.invalidNumber }
+        if try read() || requestPending { try clear() }
+        let settled = requestPending ? started + releaseSettling : started
+        while true {
+            let active = try read(), now = clock()
+            guard now.isFinite, now < deadline else { throw ControlError.restorationUnverified }
+            if !active && now >= settled { return }
+            pause()
+        }
+    }
+    static let releaseBudget = 1.5
+    static let releaseSettling = 0.5
+}
+
 /// Read-only ownership check before removing a stale predecessor registration.
 public enum AutomaticOwnershipObservation {
     public static func verify(identity: DeviceIdentity,

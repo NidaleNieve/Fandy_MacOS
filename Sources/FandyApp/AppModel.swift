@@ -340,7 +340,7 @@ import ServiceManagement
                 guard token == lifecycleToken, !quitting else { return }; if powerLifecycle == .awake { expireActivation(); expireScheduledOccurrence() }
                 guard token == lifecycleToken else { return }; snapshot = reading
                 if let snapshot {
-                    if machine.selected.kind != .system { try freshness.check(snapshot, required: machine.selected.requiredSensors(chipPolicy: machine.chipPolicy), now: snapshot.sampledAt) }
+                    if machine.selected.kind != .system && !machine.awaitingSensors { try freshness.check(snapshot, required: machine.selected.requiredSensors(chipPolicy: machine.chipPolicy), now: snapshot.sampledAt) }
                     await stepController(snapshot, now: snapshot.sampledAt)
                 }
             } else {
@@ -384,11 +384,12 @@ import ServiceManagement
                         throw ControlError.restorationUnverified
                     }
                     if status.fault == ControlError.thermalPressure.localizedDescription { throw ControlError.thermalPressure }
+                    if status.gpuPowerLoss == true || status.snapshot?.gpuPoweredDown == true, await pauseControl() { return }
                     guard let received = status.snapshot else { throw ControlError.helperUnavailable }
                     reading = received
                     observedBlocker = status.recoveryBlocker
                     controlBlocker = FanControlBlocker.evaluate(status: status, reading: reading,
-                        canControl: capabilities.canControl, idle: machine.selected.kind == .system)
+                        canControl: capabilities.canControl, idle: machine.selected.kind == .system || machine.awaitingSensors)
                     helperHealth = controlBlocker == nil ? .controlReady : .monitoring
                 } else {
                     if hardware == nil { hardware = try await Task.detached { try AppleSiliconSensorProvider() }.value }
@@ -402,7 +403,7 @@ import ServiceManagement
                 if !reading.fans.isEmpty || machine.selected.kind != .system { try reading.validateFans(now: clock()) }
                 snapshot = reading
                 if capabilities.canRestore && !reading.fans.isEmpty {
-                    if machine.selected.kind != .system {
+                    if machine.selected.kind != .system && !machine.awaitingSensors {
                         if let blocker = observedControlBlocker { throw blocker }
                         guard capabilities.canControl, helperHealth == .controlReady else { throw ControlError.helperUnavailable }
                         try freshness.check(reading, required: machine.selected.requiredSensors(chipPolicy: machine.chipPolicy), now: clock())
@@ -474,6 +475,11 @@ import ServiceManagement
             else { helperSetupError = error.localizedDescription; helperConnectionFailureCode = "retry_failed" }
         }
     }
+    private func pauseControl() async -> Bool {
+        guard let effect = machine.pauseForGPUPowerDown() else { return false }
+        logger.notice("GPU powered down; macOS controls the fans until its sensors return")
+        await execute(effect); return true
+    }
     private func stepController(_ reading: HardwareSnapshot, now: Double) async {
         let wasCustom = machine.selected.kind != .system
         let effect = machine.step(reading, now: now)
@@ -510,7 +516,14 @@ import ServiceManagement
             case .apply(let targets,let generation,_,let required):
                 guard generation == machine.generation else { return }
                 do { try await client.apply(targets,generation:generation,required:required); guard token == lifecycleToken else { return }; machine.applied(generation:generation) }
-                catch { guard token == lifecycleToken else { return }; automationFailed(); await execute(machine.fail(error));hardwareError=error.localizedDescription }
+                catch {
+                    guard token == lifecycleToken else { return }
+                    // The helper may have ended the lease before this request; ask it why.
+                    let powerLoss = (try? await client.status())?.gpuPowerLoss == true
+                    guard token == lifecycleToken, generation == machine.generation else { return }
+                    if powerLoss, await pauseControl() { return }
+                    automationFailed(); await execute(machine.fail(error)); hardwareError = error.localizedDescription
+                }
             case .none: break
             }
             return

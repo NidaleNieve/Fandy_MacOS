@@ -542,3 +542,58 @@ private actor EnvelopeClient: PrivilegedFanClient {
     #expect(model.machine.selected.id == "system" && model.machine.generation == generation)
     await model.prepareForTermination()
 }
+
+private final class ManualClock: @unchecked Sendable { var now = 10.0 }
+/// Mirrors the helper: losing a held GPU group ends the lease and reports the cause.
+@MainActor private final class GPULossClient: PrivilegedFanClient {
+    let clock: ManualClock
+    var gpuMissing = false, gpuPowerLoss = false, lossOnApply = false
+    var applied = 0, restores = 0
+    init(clock: ManualClock) { self.clock = clock }
+    func status() async throws -> HelperStatus {
+        var snapshot = fixture(); snapshot.id = UUID(); snapshot.sampledAt = clock.now
+        snapshot.sensors = snapshot.sensors.map { reading in
+            let lost = gpuMissing && SensorRole.gpu.contains(reading.role)
+            return SensorReading(reading.role, lost ? nil : reading.celsius, at: clock.now, sequence: UInt64(clock.now * 10), health: lost ? .missing : .valid)
+        }
+        var status = HelperStatus(automaticVerified: true, manualQualified: true, snapshot: gpuPowerLoss ? nil : snapshot)
+        status.gpuPowerLoss = gpuPowerLoss; return status
+    }
+    private func fixture() -> HardwareSnapshot {
+        HardwareSnapshot(at: clock.now, sensors: HardwareCapabilities.requiredRoles.map { SensorReading($0, 45, at: clock.now) },
+            fans: [Fan(id: 0, min: 2000, max: 6000, actual: 2400), Fan(id: 1, min: 2000, max: 6000, actual: 2400)])
+    }
+    func apply(_ targets: [FanTarget], generation: UInt64) async throws { throw ControlError.malformedMessage }
+    func apply(_ targets: [FanTarget], generation: UInt64, required: Set<SensorRole>) async throws {
+        if lossOnApply { lossOnApply = false; gpuPowerLoss = true; throw ControlError.invalidProfile("The fan helper rejected an invalid request.") }
+        applied += 1
+    }
+    func restoreAutomatic() async throws { restores += 1; gpuPowerLoss = false }
+}
+@MainActor @Test func gpuPowerDownPausesTheProfileAndResumesIt() async throws {
+    for lossSeenByApply in [false, true] {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = ManualClock(), client = GPULossClient(clock: clock)
+        let caps = HardwareCapabilities(model: "Test", stage: .qualifiedControl,
+            sensors: HardwareCapabilities.requiredRoles.map { SensorEvidence(role: $0, keys: ["TEST"], state: .verified, source: "Test", limitation: "") },
+            topology: .verified, automaticRestoration: .verified, manualTransaction: .verified)
+        let model = AppModel(storeURL: directory.appendingPathComponent("profiles.json"), autoStart: false,
+            client: client, capabilities: caps, helperAvailable: { true }, clock: { clock.now })
+        func tick(_ count: Int) async { for _ in 0..<count { clock.now += 1; await model.tick() } }
+        await tick(1); model.select("gaming"); await tick(6)
+        #expect(model.machine.state == .customActive && client.applied > 0)
+        if lossSeenByApply {
+            // The status already in flight was healthy; only the target request fails.
+            client.lossOnApply = true; await tick(1)
+        } else { client.gpuPowerLoss = true }
+        client.gpuMissing = true; await tick(3)
+        #expect(model.machine.awaitingSensors && model.machine.selected.id == "gaming")
+        #expect(model.machine.fault == nil && client.restores > 0)
+        #expect(model.statusText.contains("until GPU sensors return"))
+        let before = client.applied; await tick(60); #expect(client.applied == before)
+        client.gpuMissing = false; await tick(29); #expect(client.applied == before)
+        await tick(10); #expect(client.applied > before && model.machine.state == .customActive)
+        model.stop()
+    }
+}

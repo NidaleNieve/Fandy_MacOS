@@ -228,7 +228,8 @@ import FandyHardware
         try requireCurrent(token)
         guard let lease else { throw ControlError.helperUnavailable }
         let request = try Wire.encode(TargetRequest(leaseID: lease.id, generation: lease.generation, snapshotID: snapshot.id, targets: targets))
-        _ = try await dataCall(timeout: 9, operation: "targets") { proxy, reply in proxy.applyTargets(request, withReply: reply) }
+        // Outlast the helper's bounded first acquisition and its restoration.
+        _ = try await dataCall(timeout: 25, operation: "targets") { proxy, reply in proxy.applyTargets(request, withReply: reply) }
         try requireCurrent(token)
     }
     private func requireCurrent(_ token: UUID) throws {
