@@ -133,15 +133,19 @@ public final class HardwareSnapshotReader: @unchecked Sendable {
             if let sample = samples[key], SensorMapping.usableTemperature(sample) { lastUsable[key] = sample } else { lost.insert(key) }
         }
         guard !lost.isEmpty else { loggedHolds = []; return [] }
-        var held: Set<String> = []
-        for mapping in device.mappings where verifiedRoles.contains(mapping.role) {
+        // Groups overlap: a key lost with most of one group must not be held through a larger one.
+        var held: Set<String> = [], widelyLost: Set<String> = []
+        for mapping in device.mappings {
             let missing = mapping.keys.filter(lost.contains)
-            guard !missing.isEmpty, missing.count * 2 < mapping.keys.count else { continue }
+            guard !missing.isEmpty else { continue }
+            guard missing.count * 2 < mapping.keys.count else { widelyLost.formUnion(missing); continue }
+            guard verifiedRoles.contains(mapping.role) else { continue }
             for key in missing {
                 guard let completed = lastUsable[key]?.sampledAt, now >= completed, now - completed <= Self.holdLimit else { continue }
                 held.insert(key)
             }
         }
+        held.subtract(widelyLost)
         let unlogged = held.subtracting(loggedHolds)
         loggedHolds = held
         if !unlogged.isEmpty {

@@ -1023,6 +1023,27 @@ func everyNotebookUsesProductionPacketDiscovery(_ model: String) throws {
     #expect(throws: ControlError.sensorUnavailable(.trackpad)) { try snapshot.value(.trackpad, now: fixture.now) }
 }
 
+@Test func losingAWholeGroupIsNotHeldThroughALargerGroupThatContainsIt() throws {
+    let fixture = CompatibilitySMC(model: "Mac17,9", chip: "Apple M5 Pro")
+    for key in SensorRegistry.chipEnvelopeKeys { fixture.put(key, 60, "flt ") }
+    let reader = SMCReader(transport: fixture, clock: { fixture.now })
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: reader.read)
+    let sampler = try HardwareSnapshotReader(device: device, reader: reader, clock: { fixture.now })
+    let roles: [SensorRole] = [.gpuRegion, .socPeak]
+    func valid(losing keys: [String]) throws -> [Bool] {
+        for key in SensorRegistry.chipEnvelopeKeys { fixture.put(key, 60, "flt ") }
+        fixture.now += 5; _ = try sampler.snapshot()
+        for key in keys { fixture.put(key, -3.15, "flt ") }
+        fixture.now += 0.5
+        let snapshot = try sampler.snapshot()
+        return roles.map { role in (try? snapshot.value(role, now: fixture.now)) == 60 }
+    }
+    #expect(try valid(losing: []) == [true, true])
+    #expect(try valid(losing: ["Tg08"]) == [true, true])
+    #expect(try valid(losing: SensorRegistry.gpuRegionCandidates) == [false, false])
+    #expect(try valid(losing: SensorRegistry.publishedGPUKeys.filter(SensorRegistry.chipEnvelopeKeys.contains)) == [false, false])
+}
+
 @Test func onlyAnUnpoweredGPUGroupCountsAsPowerDown() throws {
     let fixture = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
     let reader = SMCReader(transport: fixture, clock: { fixture.now })
