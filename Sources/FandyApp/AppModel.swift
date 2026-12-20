@@ -302,7 +302,7 @@ import ServiceManagement
             if manual {
                 applyActivationDefault(profile)
             }
-            logger.notice("Profile changed to \(profile.name, privacy: .public)")
+            logger.notice("Profile changed to \(profile.id, privacy: .public)")
             Task { await execute(effect) }
         } catch { draftError = error.localizedDescription }
     }
@@ -631,6 +631,9 @@ import ServiceManagement
         guard canMove(direction), let index = profiles.firstIndex(where: { $0.id == editorSelection }) else { return }
         var next = profiles; next.swapAt(index, index + direction)
         commitCollection(next, selection: editorSelection)
+    }
+    func importReview(_ data: Data) -> String? {
+        (try? ScheduledProfileInterchange.decode(data, existingCount: profiles.count))?.reviewSummary
     }
     func importProfiles(_ data: Data) {
         do {

@@ -6,6 +6,12 @@ public struct PortableConfiguration: Codable, Sendable, Equatable {
     public var profiles: [Profile]
     public var automation: AutomationConfiguration
     public init(profiles: [Profile], automation: AutomationConfiguration) { self.profiles = profiles; self.automation = automation }
+    public var replacementSummary: String {
+        let parts = [ImportCount.text(profiles.count, "profile"), ImportCount.text(automation.periods.count, "schedule range"),
+                     ImportCount.text(automation.pauses.count, "pause"), ImportCount.text(automation.activationDefaults.count, "activation rule")].compactMap { $0 }
+        return "Replace your current configuration with " + parts.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+            + "? Preferences are replaced too. Automatic updates will be \(automation.preferences.automaticUpdates ? "on" : "off") and launch at login \(automation.preferences.launchAtLogin ? "on" : "off")."
+    }
     public func validate(allowConflicts: Bool = false) throws {
         guard version == 2, profiles.count <= 128, Set(profiles.map(\.id)).count == profiles.count,
               Set(BuiltInProfiles.all.map(\.id)).isSubset(of: Set(profiles.map(\.id))) else { throw ScheduleError("Configuration must retain every built-in profile and unique identifiers.") }
@@ -41,6 +47,17 @@ public struct ScheduledProfileBundle: Sendable {
     public var pauses: [SchedulePause]
     public var replacements: [Profile] = []
     public var activationDefaults: [String: ProfileActivationDefault] = [:]
+    /// What the file changes besides adding profiles; nil when there is nothing to confirm.
+    public var reviewSummary: String? {
+        let effects = [ImportCount.text(replacements.count, "built-in profile replacement"), ImportCount.text(periods.count, "schedule range"),
+                       ImportCount.text(pauses.count, "pause"), ImportCount.text(activationDefaults.count, "activation rule")].compactMap { $0 }
+        guard !effects.isEmpty else { return nil }
+        let added = ImportCount.text(profiles.count, "new profile").map { [$0] } ?? []
+        return "This file contains " + (added + effects).formatted(.list(type: .and).locale(Locale(identifier: "en_US"))) + "."
+    }
+}
+enum ImportCount {
+    static func text(_ count: Int, _ noun: String) -> String? { count == 0 ? nil : "\(count) \(noun)\(count == 1 ? "" : "s")" }
 }
 public enum ScheduledProfileInterchange {
     private struct Archive: Codable { let version: Int; let profiles: [Profile]; let periods: [WeeklyPeriod]; let pauses: [SchedulePause]; let activationDefaults: [String: ProfileActivationDefault]? }

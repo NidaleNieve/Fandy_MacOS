@@ -20,6 +20,9 @@ enum ProfileEditorPresentation {
 
 struct ProfileEditor: View {
     @Bindable var model: AppModel
+    @State private var incoming: Data?
+    @State private var importSummary = ""
+    @State private var confirmingImport = false
     var body: some View {
         VStack(spacing: 0) {
         ProfileSplitView {
@@ -31,6 +34,10 @@ struct ProfileEditor: View {
         }
         .sheet(item: $model.scheduleReview) { _ in ScheduleConflictSheet(model: model) }
         .sheet(item: $model.renameRequest) { request in ProfileRenameSheet(model: model, request: request) }
+        .alert("Import Profiles?", isPresented: $confirmingImport) {
+            Button("Cancel", role: .cancel) { incoming = nil }
+            Button("Import") { if let incoming { model.importProfiles(incoming) }; incoming = nil }
+        } message: { Text(importSummary) }
         .disabled(model.savingCollection)
         .toolbar {
             ToolbarItem {
@@ -45,7 +52,12 @@ struct ProfileEditor: View {
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             Task {
-                do { let data = try await Task.detached { try ProfileStore.readBounded(url) }.value; model.importProfiles(data) }
+                do {
+                    let data = try await Task.detached { try ProfileStore.readBounded(url) }.value
+                    // Invalid files go straight to importProfiles, which reports why they are rejected.
+                    guard let summary = model.importReview(data) else { model.importProfiles(data); return }
+                    incoming = data; importSummary = summary; confirmingImport = true
+                }
                 catch { model.draftError = "Profile file could not be read." }
             }
         }
