@@ -49,7 +49,14 @@ import ServiceManagement
     var isQuitting: Bool { quitting }
     func clockNow() -> Double { clock() }
     let editorPresentation = EditorPresentationState()
-    var editorSelection = "system-plus"
+    private var selectedEditorID = "system-plus"
+    var editorSelection: String {
+        get {
+            if automation.hiddenBuiltIns.contains(selectedEditorID) { return visibleProfiles.first?.id ?? "" }
+            return selectedEditorID
+        }
+        set { selectedEditorID = newValue }
+    }
     var machine = ControlMachine()
     var snapshot: HardwareSnapshot?
     var issues: [String]
@@ -57,6 +64,8 @@ import ServiceManagement
     private(set) var simulation = false
     private var requestedSimulation: Bool
     private(set) var helperHealth: HelperHealth = .unavailable
+    private var controlBlocker: FanControlBlocker?
+    var observedControlBlocker: FanControlBlocker? { helperHealth == .monitoring && !simulation ? controlBlocker : nil }
     private(set) var capabilities: HardwareCapabilities
     let deviceIdentity: DeviceIdentity
     private let usesRuntimeCapabilities: Bool
@@ -71,6 +80,9 @@ import ServiceManagement
     var draftError: String?
     var curveInput: CurveInput = .chip
     var hardwareError: String?
+    var widgetProfile: Profile? { machine.state == .fault ? nil : machine.selected }
+    private let desktop = DesktopPublisher()
+    private let publishesDesktop: Bool
     var tickCount = 0
     private(set) var powerTransitionCount: UInt64 = 0
     private let mock = MockBackend()
@@ -113,12 +125,13 @@ import ServiceManagement
     private var terminationReady = false
     var canTerminate: Bool { terminationReady }
     func stop() {
+        if publishesDesktop { desktop.stop() }
         loop?.cancel(); loop = nil
         if let sleepObserver { powerCenter.removeObserver(sleepObserver) }
         if let wakeObserver { powerCenter.removeObserver(wakeObserver) }
         sleepObserver = nil; wakeObserver = nil
     }
-    init(storeURL: URL? = nil, autoStart: Bool = true, simulation: Bool = false,
+    init(storeURL: URL? = nil, autoStart: Bool = true, simulation: Bool = false, startInSystem: Bool = false,
          provider: (any TemperatureSensorProvider)? = nil, client: (any PrivilegedFanClient)? = nil,
          capabilities: HardwareCapabilities? = nil, helperAvailable: (@MainActor () -> Bool)? = nil,
          helperRegistrationStatus: (@MainActor () -> SMAppService.Status)? = nil,
@@ -132,6 +145,7 @@ import ServiceManagement
         if let helperRegistrationStatus { self.helperRegistrationStatus = helperRegistrationStatus }
         else if let helperAvailable { self.helperRegistrationStatus = { helperAvailable() ? .enabled : .notRegistered } }
         else { self.helperRegistrationStatus = { HelperManager.service.status } }
+        self.publishesDesktop = autoStart && storeURL == nil
         self.deviceIdentity = deviceIdentity; self.usesRuntimeCapabilities = capabilities == nil
         self.capabilityCache = RuntimeCapabilityCache(identity: deviceIdentity)
         let initialCapabilities = capabilities ?? DeviceRegistry.declaredCapabilities(identity: deviceIdentity)
@@ -144,18 +158,38 @@ import ServiceManagement
         diagnostics = try? RotatingDiagnostics(directory: (storeURL?.deletingLastPathComponent() ?? root.appendingPathComponent("Fandy")).appendingPathComponent("logs"))
         let loaded = store.load(); profiles = loaded.profiles; issues = loaded.issues; automation = loaded.automation
         defaultResumeBlocked = !issues.isEmpty
+        // A one-launch System override leaves the saved default and automation intact.
+        if startInSystem { manualIntent = ActivationIntent(profileID: BuiltInProfiles.system.id) }
         helperSetupStatus = autoreleasepool { self.helperRegistrationStatus() }
         helperSetupInitializing = autoStart && !simulation
         // Start in System before resolving saved preferences.
         if autoStart { Task { [weak self] in self?.start() } }
     }
-    func canMove(_ direction: Int) -> Bool {
-        guard let index = profiles.firstIndex(where: { $0.id == editorSelection }), !profiles[index].bundled else { return false }
-        let next = index + direction
-        return profiles.indices.contains(next) && !profiles[next].bundled
+    var visibleProfiles: [Profile] { profiles.filter { !automation.hiddenBuiltIns.contains($0.id) } }
+    var hiddenProfiles: [Profile] { profiles.filter { automation.hiddenBuiltIns.contains($0.id) } }
+
+    func setBuiltInHidden(_ id: String, hidden: Bool) {
+        guard !savingCollection, !quitting, automation.hiddenBuiltIns.contains(id) != hidden,
+              profiles.contains(where: { $0.id == id && $0.bundled }) else { return }
+        let selected = editorSelection
+        let row = visibleProfiles.firstIndex { $0.id == id } ?? 0
+        registerConfigurationUndo()
+        if hidden {
+            automation.hiddenBuiltIns.insert(id)
+            if selected == id {
+                let remaining = visibleProfiles
+                editorSelection = remaining.isEmpty ? "" : remaining[min(row, remaining.count - 1)].id
+            }
+        } else {
+            automation.hiddenBuiltIns.remove(id)
+            editorSelection = id
+        }
+        scheduleSave()
     }
+
     func eligibility(_ profile: Profile) -> ProfileEligibility {
-        ProfileEligibility.evaluate(profile, capabilities: capabilities, helper: helperHealth, snapshot: snapshot, now: clock())
+        ProfileEligibility.evaluate(profile, capabilities: capabilities, helper: helperHealth, snapshot: snapshot,
+            now: clock(), helperBlocker: observedControlBlocker?.message)
     }
     func canActivate(_ profile: Profile) -> Bool {
         if preparingUpdate || refreshingHelper || (powerLifecycle != .awake && profile.kind != .system) { return false }
@@ -176,6 +210,7 @@ import ServiceManagement
     }
     func start() {
         guard loop == nil, !quitting, powerLifecycle == .awake else { return }
+        if publishesDesktop { desktop.start() }
         refreshHelperSetup(); observePower(); configureLogin()
         helperSetupInitializing = !simulation
         loop = Task { [weak self] in
@@ -200,10 +235,31 @@ import ServiceManagement
         }
     }
     private func pollUntilCancelled() async {
+        var nextMenuRefresh = ContinuousClock.now
         while !Task.isCancelled && !quitting {
-            await tick()
-            do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            let started = ContinuousClock.now
+            let previous = machine.percent
+            // Menu choices can trigger separate SMC and HID reads. Keep those at 1 Hz.
+            let refreshMenu = started >= nextMenuRefresh
+            if refreshMenu { nextMenuRefresh = started.advanced(by: .seconds(1)) }
+            await tick(refreshMenu: refreshMenu)
+            let delay: Duration
+            if needsFasterPolling(previous: previous) {
+                // Include status and target latency, but never burst to catch up after a slow transaction.
+                delay = max(.milliseconds(250), .milliseconds(500) - started.duration(to: .now))
+            } else {
+                delay = .seconds(1)
+            }
+            do { try await Task.sleep(for: delay) } catch { break }
         }
+    }
+    private func needsFasterPolling(previous: Double) -> Bool {
+        guard !simulation, helperHealth == .controlReady, machine.selected.kind == .custom,
+              !machine.automaticAtIdle else { return false }
+        if machine.state == .initializingCustom { return true }
+        guard machine.state == .customActive, let demand = machine.lastDemand else { return false }
+        // Catch the start of a smoothed rise, then follow actual changes through the ramp.
+        return demand.profilePercent > machine.percent + 1 || abs(previous - machine.percent) >= 0.5
     }
     /// Temporary speed uses the normal controller but is never saved as a profile.
     var isCustomFanSpeedActive: Bool {
@@ -300,6 +356,11 @@ import ServiceManagement
             }
             let effect = try machine.select(profile)
             if manual {
+                if profile.kind == .system && powerLifecycle != .awake {
+                    sleepResumeProfileID = profile.id
+                    sleepWasScheduled = false
+                    sleepHadManualIntent = false
+                }
                 applyActivationDefault(profile)
             }
             logger.notice("Profile changed to \(profile.name, privacy: .public)")
@@ -311,7 +372,9 @@ import ServiceManagement
         guard force || (rules.activationDefaults.values.contains { $0.kind == .application || $0.launchWhenOpened } && clock() - applicationCatalogRefreshedAt >= 1) else { return }
         let needsProcesses = rules.activationDefaults.values.contains { $0.applications.contains { $0.kind == .process } } || watchedApplications.contains { $0.kind == .process }
         let running = autoreleasepool {
-            (applicationCatalog?() ?? ProcessCatalog.list(includeHelpers: needsProcesses, includeIcons: false)).filter { ProcessCatalog.isRunning(pid: $0.pid, launched: $0.launched) }
+            // The native scan already checked each start time; only injected catalogs need it again.
+            applicationCatalog.map { $0().filter { ProcessCatalog.isRunning(pid: $0.pid, launched: $0.launched) } }
+                ?? ProcessCatalog.list(includeHelpers: needsProcesses, includeIcons: false, sorted: false)
         }
         let instances = Set(running.map { "\($0.pid):\($0.launched.timeIntervalSince1970)" })
         if let previous = observedApplicationInstances {
@@ -325,7 +388,7 @@ import ServiceManagement
         }
         applicationCatalogRefreshedAt = clock()
     }
-    func tick() async {
+    func tick(refreshMenu: Bool = true) async {
         guard !busy, !quitting, !preparingUpdate, !refreshingHelper, powerLifecycle == .awake || powerLifecycle == .resuming else { return }
         refreshHelperSetup(); refreshApplicationAvailability(); if powerLifecycle == .awake { expireActivation(); expireScheduledOccurrence() }; let token = lifecycleToken; busy = true; defer { busy = false }
         var restorationReport: RestorationReport?
@@ -384,7 +447,9 @@ import ServiceManagement
                     guard let received = status.snapshot else { throw ControlError.helperUnavailable }
                     reading = received
                     observedBlocker = status.recoveryBlocker
-                    helperHealth = status.manualQualified && !status.observationOnly && capabilities.canControl && status.fault == nil && observedBlocker == nil ? .controlReady : .monitoring
+                    controlBlocker = FanControlBlocker.evaluate(status: status, reading: reading,
+                        canControl: capabilities.canControl, idle: machine.selected.kind == .system)
+                    helperHealth = controlBlocker == nil ? .controlReady : .monitoring
                 } else {
                     if hardware == nil { hardware = try await Task.detached { try AppleSiliconSensorProvider() }.value }
                     guard let provider = hardware else { throw ControlError.invalidSnapshot }
@@ -398,6 +463,7 @@ import ServiceManagement
                 snapshot = reading
                 if capabilities.canRestore && !reading.fans.isEmpty {
                     if machine.selected.kind != .system {
+                        if let blocker = observedControlBlocker { throw blocker }
                         guard capabilities.canControl, helperHealth == .controlReady else { throw ControlError.helperUnavailable }
                         try freshness.check(reading, required: machine.selected.requiredSensors(chipPolicy: machine.chipPolicy), now: clock())
                     }
@@ -405,9 +471,12 @@ import ServiceManagement
                 }
                 hardwareError = observedBlocker ?? (reading.fans.isEmpty ? "Fan interface unavailable; temperature monitoring remains available." : nil)
             }
+            if publishesDesktop, desktop.enabled, !simulation, let snapshot, token == lifecycleToken, !quitting {
+                desktop.publish(snapshot, profile: widgetProfile, now: clock())
+            }
             tickCount += 1
             if powerLifecycle == .awake { evaluateApplicationLaunches(); evaluateSchedule() }
-            sensorMenu.scheduleRefresh(selected: automation.preferences.menuSensors, simulation: simulation, snapshot: snapshot)
+            if refreshMenu { sensorMenu.scheduleRefresh(selected: automation.preferences.menuSensors, simulation: simulation, snapshot: snapshot) }
             if let snapshot, machine.selected.kind != .system || tickCount % 5 == 0 { diagnostics?.enqueue(profile:machine.selected.name,snapshot:snapshot,control:ControlDiagnostic(machine: machine, snapshot: snapshot), profileID: machine.selected.id) }
         } catch {
             guard token == lifecycleToken, !quitting else { return }
@@ -536,6 +605,7 @@ import ServiceManagement
         config.preferences.shortcuts = config.preferences.shortcuts.filter { binding in binding.key == "menu" || next.contains { $0.id == binding.key } }
         do {
             try PortableConfiguration(profiles: next, automation: config).validate()
+            failedCollection = nil; failedConfiguration = nil
             registerConfigurationUndo()
             let activeID = machine.selected.id
             reconcileApplicationRules(config); profiles = next; automation = config; editorSelection = selection; scheduleReview = nil
@@ -627,10 +697,24 @@ import ServiceManagement
     func reset() {
         guard let original = BuiltInProfiles.all.first(where: { $0.id == editorSelection }), !original.protected else { return }; update(original)
     }
-    func move(_ direction: Int) {
-        guard canMove(direction), let index = profiles.firstIndex(where: { $0.id == editorSelection }) else { return }
-        var next = profiles; next.swapAt(index, index + direction)
+    func canMoveProfile(_ id: String, toGap gap: Int) -> Bool {
+        let visible = visibleProfiles
+        guard !savingCollection, !quitting, (0...visible.count).contains(gap),
+              let from = visible.firstIndex(where: { $0.id == id }) else { return false }
+        return gap != from && gap != from + 1
+    }
+
+    @discardableResult func moveProfile(_ id: String, toGap gap: Int) -> Bool {
+        var visible = visibleProfiles
+        guard canMoveProfile(id, toGap: gap), let from = visible.firstIndex(where: { $0.id == id }) else { return false }
+        let moved = visible.remove(at: from)
+        visible.insert(moved, at: gap > from ? gap - 1 : gap)
+        // Hidden profiles keep their slots so restoring one doesn't disturb the visible order.
+        var next = profiles
+        let slots = profiles.indices.filter { !automation.hiddenBuiltIns.contains(profiles[$0].id) }
+        for (slot, profile) in zip(slots, visible) { next[slot] = profile }
         commitCollection(next, selection: editorSelection)
+        return true
     }
     func importProfiles(_ data: Data) {
         do {
@@ -703,6 +787,7 @@ import ServiceManagement
         guard powerLifecycle == .awake || powerLifecycle == .resuming else { return }
         if powerLifecycle == .awake { sleepResumeProfileID = machine.selected.id; sleepWasScheduled = scheduledPeriodID != nil; sleepHadManualIntent = manualIntent != nil; sleepResumeBlocked = machine.fault != nil || (defaultResumeBlocked && machine.selected.kind == .system) }
         powerLifecycle = .suspending; powerTransitionCount &+= 1
+        diagnostics?.flush()
         sleepPollingWasRunning = sleepPollingWasRunning || loop != nil
         loop?.cancel(); loop = nil
         lifecycleToken = UUID(); let token = lifecycleToken
@@ -721,6 +806,18 @@ import ServiceManagement
     func systemDidWake() async {
         guard powerLifecycle == .suspended || powerLifecycle == .suspending else { return }
         powerLifecycle = .resuming; lifecycleToken = UUID(); let token = lifecycleToken
+        let transition = powerTransitionCount
+        defer {
+            // A newer selection revokes this wake's work, but cannot leave polling suspended.
+            // A further sleep owns its own transition and must stay suspended.
+            if transition == powerTransitionCount {
+                powerLifecycle = .awake
+                sleepResumeProfileID = nil; sleepWasScheduled = false; sleepHadManualIntent = false; sleepResumeBlocked = false
+                updates?.synchronize()
+                if sleepPollingWasRunning && !quitting && loop == nil { loop = Task { [weak self] in await self?.pollUntilCancelled() } }
+                sleepPollingWasRunning = false
+            }
+        }
         snapshot = nil; hardware = injectedProvider; freshness = SensorFreshnessMonitor()
         observedApplicationInstances = nil; pendingApplicationLaunches.removeAll()
         if let effect = try? machine.select(BuiltInProfiles.system) { await execute(effect) }
@@ -738,8 +835,8 @@ import ServiceManagement
         expireActivation()
         let occurrence = ScheduleEngine.active(in: automation, at: wallClock())
         let activeSchedule = occurrence?.id == blockedScheduleID ? nil : occurrence
-        let fallback = sleepWasScheduled || (sleepHadManualIntent && manualIntent == nil) ? automation.preferences.defaultProfileID : (sleepResumeProfileID ?? "system")
-        let desired = sleepResumeBlocked ? "system" : (manualIntent?.profileID ?? activeSchedule?.profileID ?? fallback)
+        let fallback = sleepWasScheduled || (sleepHadManualIntent && manualIntent == nil) ? resumableDefaultID : sleepResumeProfileID
+        let desired = sleepResumeBlocked ? "system" : (manualIntent?.profileID ?? activeSchedule?.profileID ?? fallback ?? "system")
         let profile = activationProfile(desired) ?? BuiltInProfiles.system
         let now = simulation ? snapshot?.sampledAt ?? clock() : clock()
         let readingsValid = snapshot.map { (try? $0.validate(now: now, required: profile.kind == .system ? [] : profile.requiredSensors(chipPolicy: machine.chipPolicy))) != nil } ?? false
@@ -753,10 +850,6 @@ import ServiceManagement
             clearActivation(); defaultResumeBlocked = true
             hardwareError = hardwareError ?? "Could not resume cooling after wake; macOS control retained."
         }
-        sleepResumeProfileID = nil; sleepWasScheduled = false; sleepHadManualIntent = false; sleepResumeBlocked = false
-        updates?.synchronize()
-        if sleepPollingWasRunning && !quitting && loop == nil { loop = Task { [weak self] in await self?.pollUntilCancelled() } }
-        sleepPollingWasRunning = false
     }
     // Reset hook for diagnostics; native notifications use the async sleep/wake methods.
     func powerTransition() {
@@ -795,6 +888,7 @@ import ServiceManagement
         if !updatePrepared && (simulation || capabilities.canRestore) { await execute(machine.fail(ControlError.invalidProfile("App quit"))) }
         await waitForCollection()
         await saveLatest()
+        diagnostics?.flush()
         // The watchdog handles any control lease left after a failed quit-time release.
         terminationReady = true
     }
@@ -806,13 +900,23 @@ import ServiceManagement
         preparingUpdate = true; lifecycleToken = UUID(); stop()
         defaultResumeBlocked = true; clearActivation()
         do {
-            if !simulation, !helperAvailable(), machine.state != .system { throw ControlError.restorationUnverified }
             if !simulation, helperAvailable() {
+                // Record the outstanding release independently of how XPC fails.
+                _ = try machine.select(BuiltInProfiles.system)
+                let releaseGeneration = machine.generation
                 try await client.restoreAutomatic()
                 let status = try await client.status()
-                guard status.restoration?.verified == true else { throw ControlError.restorationUnverified }
+                guard machine.generation == releaseGeneration, machine.state == .restoringSystem else {
+                    throw ControlError.staleSession
+                }
+                guard status.automaticVerified, status.restoration?.verified == true else {
+                    throw ControlError.restorationUnverified
+                }
+                machine.restored(generation: releaseGeneration, verified: true)
+            } else if !simulation, machine.state != .system {
+                throw ControlError.restorationUnverified
             }
-            await waitForCollection(); pendingSave?.cancel(); await saveLatest()
+            await waitForCollection(); pendingSave?.cancel(); await saveLatest(); diagnostics?.flush()
             guard saveError == nil else { throw ControlError.invalidProfile("Save changes before updating.") }
             if client is FanXPCClient, Bundle.main.bundleIdentifier == FandyIdentity.appIdentifier,
                HelperManager.service.status != .notRegistered && HelperManager.service.status != .notFound {
@@ -823,10 +927,19 @@ import ServiceManagement
             helperHealth = .unavailable; updatePrepared = true
         } catch {
             preparingUpdate = false; hardwareError = "Update paused: fan handback or helper removal could not be verified."
-            machine = ControlMachine(chipPolicy: machine.chipPolicy); start()
+            // A retry must not mistake a failed release for a verified System state.
+            if machine.state != .system { _ = machine.fail(error) }
+            start()
             throw error
         }
     }
+    func resumeAfterCancelledUpdate() {
+        guard updatePrepared, !quitting else { return }
+        updatePrepared = false
+        preparingUpdate = false
+        start()
+    }
+
     func discardFailedConfiguration() { failedConfiguration = nil }
     private func scheduleSave() {
         unsavedChanges = true; pendingSave?.cancel()

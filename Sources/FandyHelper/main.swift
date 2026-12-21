@@ -25,6 +25,9 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
     private var powerSuspended = false
     var timer: DispatchSourceTimer?
     private(set) var pollingInterval: Double?
+    /// Uptime of the next lease watchdog wake; nil while the timer repeats at a fixed cadence.
+    private(set) var nextWake: Double?
+    private(set) var wakeLeeway = 0.0
     private let controllerPresence: ControllerPresenceObservation
     var power: PowerNotifications?
     private let hardwareFactory: (HardwareOperationFence) throws -> AppleFanHardware
@@ -61,7 +64,7 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
                         powerSuspended = true
                         _ = recovery?.release(reason: "System sleep")
                         releaseCoordinator?.systemWillSleep()
-                        timer?.schedule(deadline: .distantFuture); pollingInterval = nil
+                        timer?.schedule(deadline: .distantFuture); pollingInterval = nil; nextWake = nil
                     case .didWake:
                         guard powerSuspended else { return }
                         releaseCoordinator?.systemDidWake(); powerSuspended = false
@@ -84,6 +87,8 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
         do {
             let hardware = try hardwareFactory(cancellation)
             self.hardware = hardware
+            // Bounded, read-only and fixed for this hardware instance (empty on fanless Macs).
+            diagnostic.fans = hardware.metadataReport()
             if hardware.device.fanInterface == nil, let failure = hardware.device.failure, failure.kind == .smc { throw failure }
             publishBootstrap(phase: "fan_discovery")
             let events = Logger(subsystem: FandyIdentity.logSubsystem, category: "safety")
@@ -113,6 +118,7 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
             self.coordinator = readyControl; self.recovery = recovery
             bootstrap = .init(stage: .ready, attempt: retry.attempts)
             diagnostic.failure = hardware.device.failure
+            diagnostic.chipSensorDiscovery = hardware.device.chipSensorDiscovery
             publishBootstrap(phase: "ready")
             publishStatus()
             logger.notice("Helper backend ready")
@@ -168,22 +174,29 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
     }
     func publishStatus() {
         let now = ProcessInfo.processInfo.systemUptime
-        // Fan metadata is bounded and is collected once per bootstrap, never at XPC ingress.
-        if diagnostic.fans.isEmpty { diagnostic.fans = hardware?.metadataReport() ?? [] }
         diagnostic.resources = try? ProcessResourceSample.capture()
         diagnostic.work = BackgroundWorkMetrics.shared.snapshot()
         statusCache.publish(status(), at: now); lastPublication = now
         schedulePolling()
     }
-    private func schedulePolling(force: Bool = false) {
+    func schedulePolling(force: Bool = false) {
         guard !powerSuspended, let timer else { return }
+        let recoveryActive = recovery?.requiresFrequentWatchdog == true
         let interval = HelperPollingPolicy.interval(activeLease: coordinator?.leaseOwner != nil,
-            recoveryActive: recovery?.requiresFrequentWatchdog == true,
-            restorationPending: coordinator?.requiresFrequentWatchdog == true)
-        guard force || pollingInterval != interval else { return }
-        pollingInterval = interval
-        timer.schedule(deadline: .now() + interval, repeating: interval,
-            leeway: .milliseconds(interval < 1 ? 0 : 100))
+            recoveryActive: recoveryActive, restorationPending: coordinator?.restorationPending == true)
+        if !recoveryActive, let due = coordinator?.watchdogDeadline {
+            // Wake for the next sample or expiry; the repeating interval is only a fallback.
+            let now = ProcessInfo.processInfo.systemUptime
+            let delay = due.isFinite ? min(interval, max(0, due - now)) : 0
+            pollingInterval = interval; nextWake = now + delay; wakeLeeway = HelperPollingPolicy.deadlineLeeway
+            timer.schedule(deadline: .now() + delay, repeating: interval, leeway: .milliseconds(Int(wakeLeeway * 1000)))
+            return
+        }
+        nextWake = nil
+        let leeway = interval < 1 ? 0.0 : 0.1
+        guard force || pollingInterval != interval || wakeLeeway != leeway else { return }
+        pollingInterval = interval; wakeLeeway = leeway
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(Int(wakeLeeway * 1000)))
     }
     func requireCoordinator() throws -> HelperCoordinator {
         guard !powerSuspended, let coordinator, bootstrap.stage == .ready else { throw ControlError.helperUnavailable }; return coordinator
@@ -204,9 +217,10 @@ final class HelperService: NSObject, NSXPCListenerDelegate, @unchecked Sendable 
                 activeLease: coordinator?.leaseOwner != nil,
                 newObservation: coordinator?.observationID != previousObservation,
                 recoveryActive: recovery?.requiresFrequentWatchdog == true,
-                restorationPending: coordinator?.requiresFrequentWatchdog == true && coordinator?.leaseOwner == nil) {
+                restorationPending: coordinator?.restorationPending == true) {
                 publishStatus()
             }
+            schedulePolling()
         }
         guard !powerSuspended, let coordinator, let recovery, let hardware else { return }
         let owner = coordinator.leaseOwner ?? recovery.activeOwner
@@ -256,7 +270,7 @@ final class HelperConnection: NSObject, FanHelperXPC, @unchecked Sendable {
         service.cancellation.cancel(owner: owner)
         service.queue.async { [self] in
             defer { service.requests.finish(ticket) }
-            if service.requests.isOpen(ticket) { service.coordinator?.reject(owner: owner); service.recovery?.reject(owner: owner) }
+            if service.requests.isOpen(ticket) { service.coordinator?.reject(owner: owner); service.recovery?.reject(owner: owner); service.schedulePolling() }
         }
     }
     private func request(bytes: Int? = nil, reply: DataReply,
@@ -276,7 +290,10 @@ final class HelperConnection: NSObject, FanHelperXPC, @unchecked Sendable {
                 defer { service.finishHardwareOperation() }
                 reply.call(try work(service), nil)
             }
-            catch { service.coordinator?.reject(owner: owner); service.recovery?.reject(owner: owner); reply.call(nil, error.localizedDescription) }
+            catch {
+                service.coordinator?.reject(owner: owner); service.recovery?.reject(owner: owner); service.schedulePolling()
+                reply.call(nil, error.localizedDescription)
+            }
         }
     }
     func status(withReply reply: @escaping (Data?, String?) -> Void) {

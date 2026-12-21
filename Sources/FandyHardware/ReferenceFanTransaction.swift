@@ -7,11 +7,12 @@ public enum ReferenceFanTransaction {
     public static let acquisitionBudget = 7.0
     public static func apply(_ targets: [FanTarget], interface: FanInterface, transport: any SMCStructTransport,
         clock: () -> Double, read: (String) throws -> DiscoveredSensor, fans: () throws -> [Fan],
-        requiresForceTestOwnership: Bool = false, check: () throws -> Void, cancelled: () throws -> Void = {}, pause: () -> Void) throws {
+        expectedFans: [Fan]? = nil, requiresForceTestOwnership: Bool = false, delayedHandover: Bool = false, check: () throws -> Void, cancelled: () throws -> Void = {}, pause: () -> Void) throws {
         guard !interface.locallyTested, interface.supportsTargets else { throw ControlError.hardwareUnqualified }
         let baseline = try fans(), deadline = clock() + acquisitionBudget
         guard deadline.isFinite, baseline.map(\.id).sorted() == interface.fanIDs,
               Set(targets.map(\.fanID)) == Set(interface.fanIDs), targets.count == baseline.count else { throw ControlError.invalidFan }
+        if let expectedFans { try FanRestoration.validatePreflight(baseline, against: expectedFans) }
         for fan in baseline { try fan.validate() }
         for target in targets {
             guard let fan = baseline.first(where: { $0.id == target.fanID }), target.rpm.isFinite,
@@ -85,6 +86,31 @@ public enum ReferenceFanTransaction {
             }
             try current()
             try interface.writeForceTest(true, metadata: read("Ftst"), transport: transport)
+            if delayedHandover {
+                // Only wait for our just-issued request. Never retry a loss of established ownership.
+                do {
+                    while true {
+                        try cancelled()
+                        try current()
+                        let flag = try read("Ftst")
+                        try FanInterface.validateFlag(flag)
+                        if flag.value == 1 { break }
+                        let pending = try fans()
+                        guard pending.count == baseline.count, pending.allSatisfy({ fan in
+                            fan.mode.isAutomatic && baseline.contains { $0.id == fan.id &&
+                                $0.minimumRPM == fan.minimumRPM && $0.maximumRPM == fan.maximumRPM }
+                        }) else { throw ControlError.restorationUnverified }
+                        pause()
+                    }
+                } catch {
+                    // Cancel even when the pending enable still reads as zero.
+                    try interface.writeForceTest(false, metadata: read("Ftst"), transport: transport)
+                    let cleared = try read("Ftst")
+                    try FanInterface.validateFlag(cleared)
+                    guard cleared.value == 0 else { throw ControlError.restorationUnverified }
+                    throw error
+                }
+            }
             handoverOwned = true
             try FanHandover.awaitAutomatic(ids: interface.fanIDs, deadline: deadline, clock: clock, cancelled: current,
                 read: { id in
@@ -96,7 +122,18 @@ public enum ReferenceFanTransaction {
                 try cancelled()
                 guard clock().isFinite, clock() < deadline else { throw ControlError.staleSession }
                 guard let fan = baseline.first(where: { $0.id == id }) else { throw ControlError.invalidFan }
-                try admitAndTarget(fan)
+                while true {
+                    do { try admitAndTarget(fan); break }
+                    catch ReferenceAdmissionError.protectedMode where delayedHandover && targeted.isEmpty {
+                        // Only the initial protected rejection is transient. Never re-enter after a target.
+                        try current()
+                        let observed = try fans()
+                        try FanRestoration.validatePreflight(observed, against: baseline)
+                        guard observed.allSatisfy({ $0.mode.isAutomatic }) else { throw ControlError.restorationUnverified }
+                        pause()
+                        try current()
+                    }
+                }
             }
         }
         try current()
@@ -109,7 +146,11 @@ public enum ReferenceFanTransaction {
             try current()
             guard let fan = try fans().first(where: { $0.id == target.fanID }), fan.mode == .manual,
                   baseline.contains(where: { $0.id == fan.id && $0.minimumRPM == fan.minimumRPM && $0.maximumRPM == fan.maximumRPM }) else { throw ControlError.invalidFan }
-            if !targeted.contains(fan.id) { try interface.writeTarget(target, fan: fan, metadata: read("F\(fan.id)Tg"), transport: transport) }
+            if !targeted.contains(fan.id) {
+                guard let held = baseline.first(where: { $0.id == fan.id })?.targetRPM,
+                      fan.targetRPM == held else { throw ControlError.restorationUnverified }
+                try interface.writeTarget(target, fan: fan, metadata: read("F\(fan.id)Tg"), transport: transport)
+            }
             try RecoveryTargetReadback.awaitTarget(target, baseline: fan, deadline: deadline, clock: clock,
                 read: { try current(); guard let fresh = try fans().first(where: { $0.id == fan.id }) else { throw ControlError.invalidFan }; return fresh }, pause: pause)
         }

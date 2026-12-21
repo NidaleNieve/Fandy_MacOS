@@ -14,6 +14,7 @@ public protocol FanHardwareIO: Sendable {
     func normalizedTargets(_ targets: [FanTarget], fans: [Fan]) throws -> [FanTarget]
     func finishAutomaticRestoration() throws
     func acceptsAutomatic(_ mode: FanMode) -> Bool
+    func setDelayedHandover(_ enabled: Bool)
     func setControlRequirements(_ required: Set<SensorRole>)
 }
 public extension FanHardwareIO {
@@ -27,6 +28,7 @@ public extension FanHardwareIO {
     func verifiedAutomaticMode(fanID: Int) throws -> FanMode { try readMode(fanID: fanID) }
     func restorationNeedsWrite(fanID: Int, mode: FanMode) -> Bool { true }
     func acceptsAutomatic(_ mode: FanMode) -> Bool { mode == .automatic }
+    func setDelayedHandover(_ enabled: Bool) {}
     func setControlRequirements(_ required: Set<SensorRole>) {}
 }
 public enum FanRestoration {
@@ -69,8 +71,30 @@ public enum FanRestoration {
     public static func restore(using io: any FanHardwareIO) throws {
         guard try report(using: io).verified else { throw ControlError.restorationUnverified }
     }
-    public static func apply(_ targets: [FanTarget], using io: any FanHardwareIO) throws {
+    /// The adapter may observe a newer inventory than the lease holder. RPM can
+    /// change during a ramp, but bounds, ownership and held targets must agree.
+    public static func validatePreflight(_ fans: [Fan], against expected: [Fan]) throws {
+        guard !fans.isEmpty, fans.count == expected.count,
+              Set(fans.map(\.id)).count == fans.count else { throw ControlError.invalidFan }
+        for fan in fans {
+            try fan.validate()
+            guard let prior = expected.first(where: { $0.id == fan.id }),
+                  fan.minimumRPM == prior.minimumRPM, fan.maximumRPM == prior.maximumRPM else {
+                throw ControlError.invalidFan
+            }
+            if prior.mode.isAutomatic {
+                guard fan.mode.isAutomatic else { throw ControlError.restorationUnverified }
+            } else {
+                guard prior.mode == .manual, fan.mode == .manual,
+                      let target = prior.targetRPM, fan.targetRPM == target else {
+                    throw ControlError.restorationUnverified
+                }
+            }
+        }
+    }
+    public static func apply(_ targets: [FanTarget], using io: any FanHardwareIO, expectedFans: [Fan]? = nil) throws {
         let fans = try io.enumerateFans()
+        if let expectedFans { try validatePreflight(fans, against: expectedFans) }
         guard targets.count == fans.count, Set(targets.map(\.fanID)) == Set(fans.map(\.id)), Set(targets.map(\.fanID)).count == targets.count else { throw ControlError.invalidFan }
         // Validate the complete transaction before issuing any write.
         for target in targets {

@@ -112,3 +112,47 @@ import FandyCore
     var released = status; released.automaticVerified = true; released.snapshot?.fans[0].mode = .automatic
     #expect(!LeaseContinuation.permits(lease, status: released, required: [.socPeak], now: 10.1))
 }
+
+@Test func unchangedOwnedTargetsRenewEveryFewSecondsInsteadOfEveryTick() throws {
+    let lease = try Wire.decode(ControlLease.self, from: Data(#"{"id":"\#(UUID().uuidString)","owner":"\#(UUID().uuidString)","generation":4,"renewedAt":10,"required":[]}"#.utf8))
+    let targets = [FanTarget(0, 3000.4), FanTarget(1, 3100)]
+    func status(at time: Double) -> HelperStatus {
+        HelperStatus(automaticVerified: false, manualQualified: true, snapshot: HardwareSnapshot(at: time, sensors: [], fans: [
+            Fan(id: 0, min: 2300, max: 7800, actual: 3000, target: 3001, mode: .manual),
+            Fan(id: 1, min: 2350, max: 7900, actual: 3100, target: 3100, mode: .manual)]))
+    }
+    let accepted = AcceptedTargets(leaseID: lease.id, leaseGeneration: 4, generation: 7, targets: targets, required: [], at: 10)
+    func defers(_ targets: [FanTarget] = targets, generation: UInt64 = 7, required: Set<SensorRole> = [], lease: ControlLease = lease,
+                accepted: AcceptedTargets? = accepted, status: HelperStatus? = status(at: 10.8), now: Double = 11) -> Bool {
+        TargetRenewal.canDefer(targets, generation: generation, required: required, lease: lease, accepted: accepted, status: status, now: now)
+    }
+    // A minute of steady 1.1 s ticks sends about one renewal per three seconds instead of sixty requests.
+    var last = accepted, sent = 0
+    for tick in 1...60 {
+        let now = 10 + Double(tick) * 1.1
+        if !defers(accepted: last, status: status(at: now - 0.3), now: now) { sent += 1; last.at = now }
+    }
+    #expect((18...21).contains(sent))
+    #expect(defers())
+    // Any change, doubt or approaching renewal deadline sends the request immediately.
+    #expect(!defers([FanTarget(0, 3001.4), FanTarget(1, 3100)]))
+    #expect(!defers(generation: 8))
+    #expect(!defers(required: SensorRole.safety))
+    #expect(!defers(accepted: nil))
+    var other = accepted; other.leaseID = UUID(); #expect(!defers(accepted: other))
+    other = accepted; other.leaseGeneration = 5; #expect(!defers(accepted: other))
+    #expect(!defers(now: 13) && !defers(now: 9.9) && !defers(now: .nan))
+    var trial = lease; trial.expiresAt = 40; #expect(!defers(lease: trial))
+    #expect(!defers(status: nil) && !defers(status: status(at: 9.9)) && !defers(status: status(at: 11.2)))
+    let healthy = status(at: 10.8)
+    var changed = healthy; changed.automaticVerified = true; #expect(!defers(status: changed))
+    changed = healthy; changed.fault = "sensor"; #expect(!defers(status: changed))
+    changed = healthy; changed.recoveryBlocker = "controller"; #expect(!defers(status: changed))
+    changed = healthy; changed.observationOnly = true; #expect(!defers(status: changed))
+    changed = healthy; changed.manualQualified = false; #expect(!defers(status: changed))
+    changed = healthy; changed.version += 1; #expect(!defers(status: changed))
+    changed = healthy; changed.diagnostic = HelperDiagnosticReport(phase: "ready", progressAt: 10); changed.diagnostic?.stalled = true; #expect(!defers(status: changed))
+    changed = healthy; changed.snapshot?.fans[1].mode = .automatic; #expect(!defers(status: changed))
+    changed = healthy; changed.snapshot?.fans[0].targetRPM = 2900; #expect(!defers(status: changed))
+    changed = healthy; changed.snapshot?.fans.removeLast(); #expect(!defers(status: changed))
+}

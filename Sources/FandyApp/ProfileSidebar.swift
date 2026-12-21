@@ -19,6 +19,9 @@ struct ProfileSidebar: NSViewRepresentable {
         table.allowsEmptySelection = false; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.delegate = context.coordinator; table.dataSource = context.coordinator
         table.target = context.coordinator; table.doubleAction = #selector(Coordinator.activate(_:))
+        table.registerForDraggedTypes([Coordinator.profileType])
+        table.setDraggingSourceOperationMask(.move, forLocal: true)
+        table.setDraggingSourceOperationMask([], forLocal: false)
         table.setAccessibilityIdentifier("profiles.sidebar")
         let scroll = NSScrollView(); scroll.hasVerticalScroller = false; scroll.hasHorizontalScroller = false
         scroll.drawsBackground = false; scroll.documentView = table
@@ -41,7 +44,7 @@ struct ProfileSidebar: NSViewRepresentable {
         init(model: AppModel, exportProfile: @escaping (String) -> Void = { _ in }) { self.model = model; self.exportProfile = exportProfile }
         func update() {
             guard let table else { return }
-            let next = model.profiles.map { (id: $0.id, name: $0.name) }
+            let next = model.visibleProfiles.map { (id: $0.id, name: $0.name) }
             let changed = next.count != rows.count || zip(next, rows).contains { $0.id != $1.id || $0.name != $1.name }
             updating = true; defer { updating = false }
             if changed || activeID != model.menuSelectionID {
@@ -71,6 +74,40 @@ struct ProfileSidebar: NSViewRepresentable {
             ])
             return cell
         }
+        static let profileType = NSPasteboard.PasteboardType("is.dsr.fandy.profile-id")
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+            guard tableView === table, rows.indices.contains(row), !model.savingCollection, !model.isQuitting else { return nil }
+            let item = NSPasteboardItem()
+            item.setString(rows[row].id, forType: Self.profileType)
+            return item
+        }
+
+        private func draggedID(_ info: any NSDraggingInfo, in view: NSTableView) -> String? {
+            guard view === table, info.draggingSource as? NSTableView === view,
+                  rows.map(\.id) == model.visibleProfiles.map(\.id) else { return nil }
+            return info.draggingPasteboard.string(forType: Self.profileType)
+        }
+
+        func tableView(_ view: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
+                       proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            guard let id = draggedID(info, in: view) else { return [] }
+            var gap = row
+            if operation == .on {
+                guard rows.indices.contains(row) else { return [] }
+                let point = view.convert(info.draggingLocation, from: nil)
+                if point.y >= view.rect(ofRow: row).midY { gap += 1 }
+            }
+            guard model.canMoveProfile(id, toGap: gap) else { return [] }
+            view.setDropRow(gap, dropOperation: .above)
+            return .move
+        }
+
+        func tableView(_ view: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
+                       dropOperation operation: NSTableView.DropOperation) -> Bool {
+            guard operation == .above, let id = draggedID(info, in: view) else { return false }
+            return model.moveProfile(id, toGap: row)
+        }
+
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { !model.savingCollection && !model.isQuitting }
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !updating, !model.savingCollection, !model.isQuitting, let table, rows.indices.contains(table.selectedRow) else { return }
@@ -87,7 +124,7 @@ struct ProfileSidebar: NSViewRepresentable {
             for (title, action, symbol, allowed) in [
                 ("Duplicate", #selector(duplicate(_:)), "square.on.square", true),
                 ("Export…", #selector(export(_:)), "square.and.arrow.up", true),
-                ("Remove", #selector(remove(_:)), "trash", !profile.bundled)
+                (profile.bundled ? "Hide" : "Remove", #selector(remove(_:)), profile.bundled ? "eye.slash" : "trash", true)
             ] {
                 let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
                 item.target = self; item.representedObject = profile.id
@@ -104,7 +141,10 @@ struct ProfileSidebar: NSViewRepresentable {
             guard let id = item.representedObject as? String else { return }; model.duplicate(id)
         }
         @objc private func remove(_ item: NSMenuItem) {
-            guard let id = item.representedObject as? String else { return }; model.delete(id)
+            guard let id = item.representedObject as? String,
+                  let profile = model.profiles.first(where: { $0.id == id }) else { return }
+            if profile.bundled { model.setBuiltInHidden(id, hidden: true) }
+            else { model.delete(id) }
         }
         @objc private func export(_ item: NSMenuItem) {
             guard !model.savingCollection, !model.isQuitting, let id = item.representedObject as? String,

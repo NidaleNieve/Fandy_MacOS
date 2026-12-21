@@ -103,7 +103,8 @@ def distribute(app, output, profile=DEFAULT_PROFILE, keychain=None):
         PACKAGE.run(['ditto', '--noqtn', app, staged])
         sign_updater(staged, identity)
         sign(staged / PACKAGE.HELPER, identity, 'is.dsr.fandy.fan-helper')
-        sign(staged, identity, 'is.dsr.fandy')
+        sign(staged / PACKAGE.WIDGET, identity, None, preserve=True)
+        sign(staged, identity, None, preserve=True)
         PACKAGE.verify_app(staged)
         team, kind = PACKAGE.signature(staged, 'is.dsr.fandy')
         if team != original_team or kind != 'Developer ID Application':

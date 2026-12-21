@@ -31,9 +31,6 @@ struct ActivationDefaultsEditor: View {
                 Button("Running Applications and Processes…") { showingProcesses = true }
             }.fixedSize()
             if rule.launchWhenOpened {
-                Toggle("Turn off when all selected applications close", isOn: Binding(get: { rule.kind == .application }, set: { enabled in
-                    var next = rule; next.kind = enabled ? .application : .forever; save(next)
-                }))
                 Text("Manual selections take priority. Applications already open at startup or wake do not trigger activation.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

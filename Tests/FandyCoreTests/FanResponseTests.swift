@@ -234,3 +234,72 @@ import Testing
         }
     }
 }
+
+@Test func profileEditWhileReleasedDoesNotReacquireAtZeroDemand() throws {
+    var profile = BuiltInProfiles.systemPlus
+    var machine = ControlMachine()
+    _ = try machine.select(profile)
+    for time in 0...4 {
+        if case .restore(let generation) = machine.step(fixture(at: Double(time), cpu: 40), now: Double(time)) {
+            machine.restored(generation: generation, verified: true)
+        }
+    }
+    try #require(machine.automaticAtIdle && machine.state == .customActive)
+    profile.fanResponse = 1
+    _ = try machine.select(profile)
+    #expect(machine.automaticAtIdle)
+    #expect(machine.step(fixture(at: 5, cpu: 40), now: 5) == .none)
+    #expect(machine.step(fixture(at: 6, cpu: 60), now: 6) == .none)
+    #expect(machine.step(fixture(at: 8.9, cpu: 60), now: 8.9) == .none)
+    guard case .apply = machine.step(fixture(at: 9, cpu: 60), now: 9) else {
+        Issue.record("Sustained cooling demand should resume manual control")
+        return
+    }
+    #expect(!machine.automaticAtIdle)
+}
+
+@Test func idleProfileEditStillHandlesPositiveFloorOptOutAndSensorFailure() throws {
+    for change in 0...2 {
+        var profile = BuiltInProfiles.systemPlus
+        profile.fanResponse = 1
+        var machine = ControlMachine()
+        _ = try machine.select(profile)
+        for time in 0...4 {
+            if case .restore(let generation) = machine.step(fixture(at: Double(time), cpu: 40), now: Double(time)) {
+                machine.restored(generation: generation, verified: true)
+            }
+        }
+        try #require(machine.automaticAtIdle)
+        if change == 0 { profile.floor = 1 }
+        if change == 1 { profile.automaticAtIdle = false }
+        if change == 2 { profile.chipSources = [.cpu] }
+        _ = try machine.select(profile)
+        var sample = fixture(at: 5, cpu: 40)
+        if change == 2 {
+            sample.sensors.removeAll { $0.role == .gpuPeak }
+            guard case .restore = machine.step(sample, now: 5) else {
+                Issue.record("Failed mandatory inputs must still trigger handback")
+                return
+            }
+            #expect(machine.selected.kind == .system)
+        } else {
+            guard case .apply = machine.step(sample, now: 5) else {
+                Issue.record("Explicit floor or idle opt-out must resume control")
+                return
+            }
+        }
+    }
+}
+
+@Test func switchingRequiresFiveDistinctSnapshotsEvenWhenCachedRepliesAlternate() throws {
+    var machine = ControlMachine()
+    _ = try machine.select(BuiltInProfiles.gaming)
+    let samples = (0..<5).map { _ in fixture(at: 10, cpu: 70) }
+    for index in [0, 1, 0, 1, 2, 3] {
+        #expect(machine.step(samples[index], now: 10) == .none)
+    }
+    guard case .apply = machine.step(samples[4], now: 10) else {
+        Issue.record("The fifth distinct healthy snapshot should allow a target")
+        return
+    }
+}

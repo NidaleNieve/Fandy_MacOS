@@ -172,6 +172,19 @@ import FandyCore
     await model.waitForCollection()
     #expect(model.automation.periods.isEmpty); #expect(model.saveError != nil)
 }
+@MainActor @Test func deadlineTimeFollowsClockPreferenceAcrossRepeatedFormatting() async {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = makeAutomationModel(dir.appendingPathComponent("profiles.json"))
+    var calendar = Calendar(identifier: .gregorian); calendar.timeZone = .current
+    let date = calendar.date(from: DateComponents(year: 2026, month: 10, day: 5, hour: 15, minute: 7))!
+    #expect(model.automation.preferences.use24HourTime)
+    #expect(model.formattedTime(date) == "15:07" && model.formattedTime(date) == "15:07")
+    model.setPreferences { $0.use24HourTime = false }; await model.waitForCollection()
+    #expect(model.formattedTime(date).hasPrefix("3:07 "))
+    model.setPreferences { $0.use24HourTime = true }; await model.waitForCollection()
+    #expect(model.formattedTime(date) == "15:07")
+}
 @MainActor @Test func preferenceMutationCannotRaceAnAtomicCollectionCommit() async {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -301,4 +314,31 @@ private actor DelayedAutomationClient: PrivilegedFanClient {
     await model.waitForCollection(); for _ in 0..<5 { await model.tick() }
     #expect(model.manualIntent?.profileID == "max"); #expect(model.machine.selected.id == "max")
     #expect(model.scheduledPeriodID == nil)
+}
+
+@MainActor @Test func recoveryUndoAfterFailedSaveInvalidatesStaleScheduleRetry() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let blocker = dir.appendingPathComponent("blocked")
+    try Data("file".utf8).write(to: blocker)
+    let model = makeAutomationModel(blocker.appendingPathComponent("profiles.json"))
+    model.editorHistory.groupsByEvent = false
+    let old = WeeklyPeriod(profileID: "school", weekday: 1, startMinute: 500, endMinute: 600)
+    model.automation.periods = [old]
+    model.editorHistory.beginUndoGrouping()
+    model.removePeriod(old.id)
+    model.editorHistory.endUndoGrouping()
+    let incoming = WeeklyPeriod(profileID: "gaming", weekday: 2, startMinute: 500, endMinute: 600)
+    model.reviewPeriods([incoming]); await model.waitForCollection()
+    #expect(model.saveError != nil)
+    model.editorHistory.undo()
+    #expect(model.automation.periods == [old])
+    try FileManager.default.removeItem(at: blocker)
+    model.editorHistory.beginUndoGrouping()
+    model.select("gaming"); await model.waitForCollection()
+    model.editorHistory.endUndoGrouping()
+    #expect(model.automation.periods == [old])
+    await model.prepareForTermination()
+    #expect(ProfileStore(url: blocker.appendingPathComponent("profiles.json")).load().automation.periods == [old])
 }

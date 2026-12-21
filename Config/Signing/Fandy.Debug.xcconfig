@@ -1,2 +1,3 @@
+CODE_SIGN_ENTITLEMENTS = Config/Fandy.entitlements
 #include "../Signing.xcconfig"
 #include? "Fandy.Debug.local.xcconfig"

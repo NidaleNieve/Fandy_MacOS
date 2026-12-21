@@ -29,10 +29,11 @@ public struct ProfileStore: Sendable {
             guard (attributes[.size] as? NSNumber)?.intValue ?? Int.max <= 1_048_576 else { throw ControlError.malformedMessage }
             let data = try Self.readBounded(url)
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], [1, 2].contains(object["version"] as? Int ?? 0),
-                  let entries = object["profiles"] as? [[String: Any]], entries.count <= 128 else { throw ControlError.malformedMessage }
+                  let entries = object["profiles"] as? [Any], entries.count <= 128 else { throw ControlError.malformedMessage }
             var profiles: [Profile] = [], issues: [String] = [], ids = Set<String>()
             for entry in entries {
                 do {
+                    guard let entry = entry as? [String: Any] else { throw ControlError.malformedMessage }
                     let bytes = try JSONSerialization.data(withJSONObject: entry)
                     var profile = try JSONDecoder().decode(Profile.self, from: bytes)
                     profile.bundled = BuiltInProfiles.all.contains { $0.id == profile.id }
@@ -52,6 +53,7 @@ public struct ProfileStore: Sendable {
             var automation = AutomationConfiguration()
             if let stored = object["automation"] {
                 do {
+                    guard let stored = stored as? [String: Any] else { throw ControlError.malformedMessage }
                     automation = try JSONDecoder().decode(AutomationConfiguration.self, from: JSONSerialization.data(withJSONObject: stored))
                     try automation.validate(profileIDs: Set(profiles.map(\.id)))
                 } catch { automation = .init(); issues.append("Damaged automation settings excluded; schedules disabled.") }
@@ -70,15 +72,18 @@ public struct ProfileStore: Sendable {
         let bytes = try encoder.encode(ProfileArchive(profiles: profiles, previousSelection: previousSelection, automation: automation))
         guard bytes.count <= 1_048_576 else { throw ControlError.malformedMessage }
         let fm = FileManager.default
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if fm.fileExists(atPath: url.path) {
             let result = load()
             let suffix = result.issues.isEmpty ? "backup" : "corrupt-\(Int(Date().timeIntervalSince1970))"
             let preservation = url.appendingPathExtension(suffix)
             if fm.fileExists(atPath: preservation.path) { try fm.removeItem(at: preservation) }
             try fm.copyItem(at: url, to: preservation)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: preservation.path)
         }
+        // Profiles include application rules and schedules; keep them private to the user.
         try bytes.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 

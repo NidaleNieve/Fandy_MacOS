@@ -12,7 +12,9 @@ public final class HelperCoordinator: @unchecked Sendable {
     private var safety = HelperSafety()
     private var freshness = SensorFreshnessMonitor()
     private var samples: [HardwareSnapshot] = []
-    private var healthy = 0
+    // Lease admission needs five acquisitions, which can span more than the
+    // three seconds in which a command may reference a particular snapshot.
+    private var admissionHistory: [(reading: HardwareSnapshot, at: Double)] = []
     private var targets: [FanTarget] = []
     private var lastRequestedTargets: [FanTarget] = []
     private var leaseFans: [Fan] = []
@@ -23,8 +25,17 @@ public final class HelperCoordinator: @unchecked Sendable {
     /// Last acquisition ID, used to avoid redundant status publication.
     public var observationID: UUID? { lastAcquisition?.id }
     public var requiresFrequentWatchdog: Bool { safety.lease != nil || safety.restoring }
-    /// Active expiry/release decisions run every 100ms; watchdog SMC acquisition is bounded to 2Hz.
+    /// A handback is still being retried.
+    public var restorationPending: Bool { safety.restoring }
+    /// Held leases sample sensors and ownership every 0.5s; restoration retries run every 100ms.
     private let watchdogObservationInterval = 0.5
+    /// Earliest time a held lease needs the watchdog: its next full sample or its expiry.
+    /// Nil while idle, suspended or restoring; those cases use fixed timer cadences.
+    public var watchdogDeadline: Double? {
+        guard !powerSuspended, writesPermitted, !safety.restoring, safety.lease != nil else { return nil }
+        let sample = lastWatchdogObservationAt.map { $0 + watchdogObservationInterval } ?? clock()
+        return min(sample, safety.expiryDeadline ?? .infinity)
+    }
     public private(set) var powerSuspended = false
     private var fault: String?
     private var restoration: RestorationReport?
@@ -60,24 +71,24 @@ public final class HelperCoordinator: @unchecked Sendable {
         }
         catch { safety.restorationFinished(false); fault = error.localizedDescription; event("Automatic restoration unverified: \(error.localizedDescription)"); return false }
     }
-    public func powerTransition() { healthy = 0; samples = []; freshness = SensorFreshnessMonitor(); _ = restore() }
+    public func powerTransition() { admissionHistory = []; samples = []; freshness = SensorFreshnessMonitor(); _ = restore() }
     public func systemWillSleep() {
         guard !powerSuspended else { return }
         powerSuspended = true; powerTransition()
     }
     public func systemDidWake() {
         guard powerSuspended else { return }
-        healthy = 0; samples = []; freshness = SensorFreshnessMonitor()
+        admissionHistory = []; samples = []; freshness = SensorFreshnessMonitor()
         powerSuspended = false // Wake releases the barrier, never creates a lease.
     }
     private func acquire() throws -> HardwareSnapshot {
         guard !powerSuspended else { throw ControlError.helperUnavailable }
         do {
-        let snapshot = try read()
-        try recordHealthy(snapshot)
-        lastAcquisition = snapshot
-        return snapshot
-        } catch { healthy = 0; samples = []; lastAcquisition = nil; throw error }
+            let snapshot = try read()
+            try recordHealthy(snapshot)
+            lastAcquisition = snapshot
+            return snapshot
+        } catch { admissionHistory = []; samples = []; lastAcquisition = nil; throw error }
     }
     private func recordHealthy(_ snapshot: HardwareSnapshot) throws {
         samples.append(snapshot); samples = Array(samples.filter { clock() - $0.sampledAt <= 3 }.suffix(32))
@@ -89,7 +100,29 @@ public final class HelperCoordinator: @unchecked Sendable {
             guard snapshot.fans.count == leaseFans.count, snapshot.fans.allSatisfy({ fan in leaseFans.contains { $0.id == fan.id && $0.minimumRPM == fan.minimumRPM && $0.maximumRPM == fan.maximumRPM } }) else { throw ControlError.invalidFan }
         }
         try freshness.check(snapshot, required: safety.lease?.required ?? [], now: clock())
-        healthy = min(5, healthy + 1)
+        if safety.lease == nil && !snapshot.appleOwnershipObserved {
+            admissionHistory = []
+            return
+        }
+        if admissionHistory.count == 5 { admissionHistory.removeFirst() }
+        admissionHistory.append((snapshot, clock()))
+    }
+    private func validateAdmission(required: Set<SensorRole>, fans: [Fan]) throws {
+        guard !required.isEmpty else { return } // Max only needs the fresh acquisition.
+        guard admissionHistory.count == 5,
+              Set(admissionHistory.map { $0.reading.id }).count == 5 else { throw ControlError.invalidSnapshot }
+        var progress = SensorFreshnessMonitor()
+        var previous: Double?
+        for (reading, at) in admissionHistory {
+            if let previous, at < previous || at - previous > 3 { throw ControlError.invalidSnapshot }
+            previous = at
+            guard reading.fans.count == fans.count, reading.fans.allSatisfy({ old in
+                fans.contains { $0.id == old.id && $0.minimumRPM == old.minimumRPM && $0.maximumRPM == old.maximumRPM }
+            }) else { throw ControlError.invalidFan }
+            // Check each requested input at its original observation time. Never
+            // treat optional missing telemetry as a failure for an unrelated lease.
+            try progress.check(reading, required: required, now: at)
+        }
     }
     public func status(reuseObservation: Bool = false) -> HelperStatus {
         if powerSuspended { return HelperStatus(automaticVerified: restoration?.verified == true, fault: fault, capabilities: capabilities, restoration: restoration) }
@@ -108,13 +141,11 @@ public final class HelperCoordinator: @unchecked Sendable {
                 observedSnapshot = snapshot
                 try snapshot.validateFans(now: clock())
                 do { try recordHealthy(snapshot); lastAcquisition = snapshot }
-                catch { healthy = 0; samples = []; lastAcquisition = nil }
+                catch { admissionHistory = []; samples = []; lastAcquisition = nil }
             } else { snapshot = try acquire() }
             if safety.lease != nil {
-                try safety.requireLiveLease(at: clock())
-                guard snapshot.fans.allSatisfy({ fan in targets.isEmpty ? fan.mode.isAutomatic : ownsTarget(fan) }) else { throw ControlError.restorationUnverified }
-            }
-            if safety.lease == nil {
+                try validateHeldOwnership(snapshot)
+            } else {
                 let automatic = !safety.restoring && snapshot.appleOwnershipObserved
                 safety.observeIdleOwnership(automatic)
                 fault = automatic ? nil : ControlError.restorationUnverified.localizedDescription
@@ -122,6 +153,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             var status = HelperStatus(automaticVerified: safety.systemVerified, manualQualified: qualified, snapshot: snapshot, fault: fault, capabilities: capabilities, restoration: restoration, startupRestoration: startupRestoration)
             status.transitions = io.transitions; return status
         } catch {
+            admissionHistory = []
             lastAcquisition = nil
             if safety.lease != nil { _ = restore() }
             else { safety.observationFailed() }
@@ -150,9 +182,10 @@ public final class HelperCoordinator: @unchecked Sendable {
         guard qualified, capabilities.permits(required: request.required) else { throw ControlError.hardwareUnqualified }
         try requireExclusive()
         guard request.version == Wire.version, request.required.count <= SensorRole.allCases.count else { throw ControlError.malformedMessage }
+        guard safety.lease == nil else { throw ControlError.staleSession }
         let snapshot = try acquire()
-        guard healthy >= (request.required.isEmpty ? 1 : 5) else { throw ControlError.invalidSnapshot }
         guard snapshot.appleOwnershipObserved else { throw ControlError.restorationUnverified }
+        try validateAdmission(required: request.required, fans: snapshot.fans)
         targets = []; lastRequestedTargets = []
         let qualifying = capabilities.stage == .curveQualification && !request.required.isEmpty
         if qualifying {
@@ -167,6 +200,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             }
         }
         let lease = try safety.begin(owner: owner, generation: request.generation, required: request.required, snapshot: snapshot, now: clock(), qualification: qualifying)
+        io.setDelayedHandover(request.m3Handover == true && LeaseRequest.supportsHandover(capabilities.model))
         leaseFans = snapshot.fans
         return lease
     }
@@ -175,12 +209,11 @@ public final class HelperCoordinator: @unchecked Sendable {
             try requireExclusive()
             guard qualified, request.version == Wire.version,
                   samples.contains(where: { $0.id == request.snapshotID && clock() - $0.sampledAt <= 3 }) else { throw ControlError.malformedMessage }
+            guard safety.lease?.owner == owner else { throw ControlError.staleSession }
             let observationStarted = clock()
             let snapshot = try acquire()
             let alreadyHoldingTargets = !targets.isEmpty
-            if !targets.isEmpty {
-                guard snapshot.fans.allSatisfy({ ownsTarget($0) }) else { throw ControlError.restorationUnverified }
-            }
+            try validateHeldOwnership(snapshot)
             if !qualificationFloors.isEmpty {
                 guard request.targets.allSatisfy({ target in
                     qualificationFloors[target.fanID].map { target.rpm >= $0 } ?? false
@@ -203,16 +236,17 @@ public final class HelperCoordinator: @unchecked Sendable {
             }
             try safety.requireLiveLease(at: clock())
             io.setControlRequirements(safety.lease?.required ?? [])
-            try FanRestoration.apply(validated, using: io)
+            try FanRestoration.apply(validated, using: io, expectedFans: snapshot.fans)
             try safety.requireLiveLease(at: clock())
             let completed = try acquire() // Required sensors and bounds must still be healthy after I/O.
             try safety.requireLiveLease(at: clock())
             if targets.isEmpty { targetsStartedAt = clock() }
             targets = validated
             lastRequestedTargets = requested
+            try validateHeldOwnership(completed)
             if alreadyHoldingTargets, capabilities.stage == .qualifiedControl,
                capabilities.compatibilityEvidence == .locallyTested {
-                try validateHeldObservation(completed)
+                try validateFanRotation(completed)
                 lastWatchdogObservationAt = max(lastWatchdogObservationAt ?? observationStarted, observationStarted)
             }
         } catch {
@@ -226,12 +260,18 @@ public final class HelperCoordinator: @unchecked Sendable {
         return abs(observed - requested.rpm) <= 0.5
     }
     private func validateHeldObservation(_ snapshot: HardwareSnapshot) throws {
+        try validateHeldOwnership(snapshot)
+        try validateFanRotation(snapshot)
+    }
+    private func validateHeldOwnership(_ snapshot: HardwareSnapshot) throws {
         try safety.requireLiveLease(at: clock())
         if targets.isEmpty {
             guard snapshot.appleOwnershipObserved else { throw ControlError.restorationUnverified }
             return
         }
         guard snapshot.fans.allSatisfy({ ownsTarget($0) }) else { throw ControlError.restorationUnverified }
+    }
+    private func validateFanRotation(_ snapshot: HardwareSnapshot) throws {
         if let started = targetsStartedAt, clock() - started >= 10 {
             guard snapshot.fans.allSatisfy({ $0.actualRPM > 0 && $0.actualRPM >= $0.minimumRPM * 0.9 }) else { throw ControlError.invalidFan }
         }
@@ -260,7 +300,8 @@ public final class HelperCoordinator: @unchecked Sendable {
             let now = clock()
             if let last = lastWatchdogObservationAt {
                 guard now >= last else { throw ControlError.invalidNumber }
-                if now - last < watchdogObservationInterval { return }
+                // Same comparison as watchdogDeadline, so a wake at the deadline always samples.
+                if now < last + watchdogObservationInterval { return }
             }
             lastWatchdogObservationAt = now
             try requireExclusive()

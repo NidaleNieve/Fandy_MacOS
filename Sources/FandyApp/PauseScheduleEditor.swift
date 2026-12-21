@@ -10,7 +10,7 @@ struct PauseScheduleEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(model.automation.pauses.filter { $0.profileID == profile.id || $0.profileID == nil }) { pause in
                 HStack {
-                    Text("\(pause.start.formatted(date: .abbreviated, time: .shortened)) – \(pause.end.formatted(date: .abbreviated, time: .shortened))\(pause.profileID == nil ? " · all profiles" : "")").font(.caption)
+                    Text("\(model.pauseRangeText(pause))\(pause.profileID == nil ? " · all profiles" : "")").font(.caption)
                     Spacer()
                     Button { model.removePause(pause.id) } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless).help("Remove pause")
@@ -28,5 +28,15 @@ struct PauseScheduleEditor: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.environment(\.locale, Locale(identifier: model.automation.preferences.use24HourTime ? "en_GB" : "en_US"))
             .accessibilityIdentifier("profile.pauses")
+    }
+}
+
+
+extension AppModel {
+    func pauseRangeText(_ pause: SchedulePause) -> String {
+        func label(_ date: Date) -> String {
+            date.formatted(date: .abbreviated, time: .omitted) + " " + formattedTime(date)
+        }
+        return label(pause.start) + " – " + label(pause.end)
     }
 }

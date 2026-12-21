@@ -94,6 +94,12 @@
 			"path" = "Sources/FandyApp/CustomFanSpeedPicker.swift";
 			"sourceTree" = "<group>";
 		};
+		"D3936CF6491E0A04D9E32A4E" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/FandyApp/DesktopPublisher.swift";
+			"sourceTree" = "<group>";
+		};
 		"EA49C780CB26B33CCFF2D4A9" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -352,6 +358,12 @@
 			"path" = "Sources/FandyCore/Curves.swift";
 			"sourceTree" = "<group>";
 		};
+		"D8DD33738D3AC88A7D7E298D" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/FandyCore/DesktopReading.swift";
+			"sourceTree" = "<group>";
+		};
 		"67C95CB2DADFB621E33348F8" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -604,6 +616,12 @@
 			"path" = "Sources/FandyMeasurement/main.swift";
 			"sourceTree" = "<group>";
 		};
+		"BD96CF85E4260EA819A74353" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/FandyWidget/FandyWidget.swift";
+			"sourceTree" = "<group>";
+		};
 		"F4192AA9D6EB80EDACFBE056" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "text.plist.xml";
@@ -658,11 +676,18 @@
 			"path" = "FandyFanHelper";
 			"sourceTree" = "BUILT_PRODUCTS_DIR";
 		};
+		"BE4175710B03A81B1E49027A" = {
+			"isa" = "PBXFileReference";
+			"explicitFileType" = "wrapper.app-extension";
+			"path" = "FandyWidget.appex";
+			"sourceTree" = "BUILT_PRODUCTS_DIR";
+		};
 		"0A3E27B8CA818264D75C8D81" = {
 			"isa" = "PBXGroup";
 			"children" = (
 				681C948D238C526E9E3424E0,
 				D7B61112ADFD2D44AA9EEB60,
+				BE4175710B03A81B1E49027A,
 			);
 			"name" = "Products";
 			"sourceTree" = "<group>";
@@ -685,6 +710,7 @@
 				9A6ECCAA56620715A84F6DCC,
 				A48FB4F620EB6AE19767DD6E,
 				D9A111686F0799ABBD698205,
+				D3936CF6491E0A04D9E32A4E,
 				EA49C780CB26B33CCFF2D4A9,
 				0C4A4AA130769C5030D06911,
 				8E639CEF8DDAE615620B8426,
@@ -728,6 +754,7 @@
 				925C545BBF5908A07D2A47AF,
 				D2CEB122BCF9ECDC6BB42176,
 				FE86A99A33849697E1E79465,
+				D8DD33738D3AC88A7D7E298D,
 				67C95CB2DADFB621E33348F8,
 				5F3F4CF63DA77EBEC5901461,
 				5139C70DAC1DF582846ECB07,
@@ -770,6 +797,7 @@
 				80A626670EC6CC202A4A8911,
 				F6B3CB705C2406A666E17CA8,
 				45E3598E5F4AC81F2D119516,
+				BD96CF85E4260EA819A74353,
 				59407258BF62199A2697374B,
 				F08DB4D15CC2D70FDCC6319B,
 				F4192AA9D6EB80EDACFBE056,
@@ -780,6 +808,8 @@
 				0A3E27B8CA818264D75C8D81,
 				2FF407783ED718C818AF1C27,
 				5C23E7D987F56D91DB3C62F3,
+				6CDC07F22C0C16DF5D3DFCC9,
+				2B0302115CDF0D138B6F89F6,
 				60F19F6CB2903EAE8439EBEC,
 				B3E3C00683904C9BE20DC005,
 				D50B95C702B4C3DBF7123349,
@@ -858,6 +888,108 @@
 			"defaultConfigurationIsVisible" = 0;
 			"defaultConfigurationName" = "Debug";
 		};
+		"C1F19A62337B92580172B753" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = D8DD33738D3AC88A7D7E298D;
+		};
+		"B1416730F2B483F54B8BD0F1" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = BD96CF85E4260EA819A74353;
+		};
+		"3747A985C09D6E91C4EDA618" = {
+			"isa" = "PBXSourcesBuildPhase";
+			"buildActionMask" = 2147483647;
+			"files" = (
+				C1F19A62337B92580172B753,
+				B1416730F2B483F54B8BD0F1,
+			);
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		"6CDC07F22C0C16DF5D3DFCC9" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "text.xcconfig";
+			"path" = "Config/Signing/FandyWidget.Debug.xcconfig";
+			"sourceTree" = "<group>";
+		};
+		"86DA335992129EA2C088EFA9" = {
+			"isa" = "XCBuildConfiguration";
+			"buildSettings" = {
+				"MACOSX_DEPLOYMENT_TARGET" = "15.0";
+				"SDKROOT" = "macosx";
+				"ARCHS" = "arm64";
+				"SWIFT_VERSION" = "6.0";
+				"CLANG_ENABLE_MODULES" = "YES";
+				"ENABLE_HARDENED_RUNTIME" = "YES";
+				"ENABLE_APP_SANDBOX" = "YES";
+				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS" = "NO";
+				"SWIFT_STRICT_CONCURRENCY" = "complete";
+				"PRODUCT_NAME" = "FandyWidget";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "is.dsr.fandy.widget";
+				"SKIP_INSTALL" = "YES";
+				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+				"INFOPLIST_FILE" = "Config/Widget-Info.plist";
+				"GENERATE_INFOPLIST_FILE" = "NO";
+				"SWIFT_OPTIMIZATION_LEVEL" = "-Onone";
+				"DEBUG_INFORMATION_FORMAT" = "dwarf";
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS" = "DEBUG";
+			};
+			"baseConfigurationReference" = 6CDC07F22C0C16DF5D3DFCC9;
+			"name" = "Debug";
+		};
+		"2B0302115CDF0D138B6F89F6" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "text.xcconfig";
+			"path" = "Config/Signing/FandyWidget.Release.xcconfig";
+			"sourceTree" = "<group>";
+		};
+		"4D7A360B4839E8C4F0B7E0C2" = {
+			"isa" = "XCBuildConfiguration";
+			"buildSettings" = {
+				"MACOSX_DEPLOYMENT_TARGET" = "15.0";
+				"SDKROOT" = "macosx";
+				"ARCHS" = "arm64";
+				"SWIFT_VERSION" = "6.0";
+				"CLANG_ENABLE_MODULES" = "YES";
+				"ENABLE_HARDENED_RUNTIME" = "YES";
+				"ENABLE_APP_SANDBOX" = "YES";
+				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS" = "NO";
+				"SWIFT_STRICT_CONCURRENCY" = "complete";
+				"PRODUCT_NAME" = "FandyWidget";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "is.dsr.fandy.widget";
+				"SKIP_INSTALL" = "YES";
+				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+				"INFOPLIST_FILE" = "Config/Widget-Info.plist";
+				"GENERATE_INFOPLIST_FILE" = "NO";
+				"SWIFT_OPTIMIZATION_LEVEL" = "-O";
+				"DEBUG_INFORMATION_FORMAT" = "dwarf-with-dsym";
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS" = "";
+			};
+			"baseConfigurationReference" = 2B0302115CDF0D138B6F89F6;
+			"name" = "Release";
+		};
+		"95253520412E589F68352D6D" = {
+			"isa" = "XCConfigurationList";
+			"buildConfigurations" = (
+				86DA335992129EA2C088EFA9,
+				4D7A360B4839E8C4F0B7E0C2,
+			);
+			"defaultConfigurationIsVisible" = 0;
+			"defaultConfigurationName" = "Debug";
+		};
+		"2F8A7BAD25491C26655C51D8" = {
+			"isa" = "PBXNativeTarget";
+			"buildConfigurationList" = 95253520412E589F68352D6D;
+			"buildPhases" = (
+				3747A985C09D6E91C4EDA618,
+			);
+			"buildRules" = ();
+			"dependencies" = ();
+			"name" = "FandyWidget";
+			"packageProductDependencies" = ();
+			"productName" = "FandyWidget";
+			"productReference" = BE4175710B03A81B1E49027A;
+			"productType" = "com.apple.product-type.app-extension";
+		};
 		"A4D612C9D3910E4F10AAEA98" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = 634D49EAFD16E401B7DCC928;
@@ -917,6 +1049,10 @@
 		"9D3F0A9584B3DB5D03C9E95E" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = D9A111686F0799ABBD698205;
+		};
+		"6610FC932EFF655CA6AADACE" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = D3936CF6491E0A04D9E32A4E;
 		};
 		"695644008B709191DDB49428" = {
 			"isa" = "PBXBuildFile";
@@ -1085,6 +1221,7 @@
 				54E08E461525A4E404448A81,
 				DCF9586E3F57070E435433C3,
 				9D3F0A9584B3DB5D03C9E95E,
+				6610FC932EFF655CA6AADACE,
 				695644008B709191DDB49428,
 				3524A73E9615361C0E66A5A7,
 				59F320D3FCD95443EF12DCEE,
@@ -1211,6 +1348,38 @@
 			"target" = BF5585DB99B3652823128692;
 			"targetProxy" = 803932F7A97FAA234D9EF5B9;
 		};
+		"01E77404E10F254C43E64C55" = {
+			"isa" = "PBXContainerItemProxy";
+			"containerPortal" = 244210E48437B6556980A702;
+			"proxyType" = 1;
+			"remoteGlobalIDString" = 2F8A7BAD25491C26655C51D8;
+			"remoteInfo" = "FandyWidget";
+		};
+		"A4C2D386AB0259F33DCDC427" = {
+			"isa" = "PBXTargetDependency";
+			"target" = 2F8A7BAD25491C26655C51D8;
+			"targetProxy" = 01E77404E10F254C43E64C55;
+		};
+		"6105FBB0CA6322F1D3A595D2" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = BE4175710B03A81B1E49027A;
+			"settings" = {
+				"ATTRIBUTES" = (
+					"RemoveHeadersOnCopy",
+				);
+			};
+		};
+		"A20BB95E15D26111C5182FD6" = {
+			"isa" = "PBXCopyFilesBuildPhase";
+			"buildActionMask" = 2147483647;
+			"dstPath" = "";
+			"dstSubfolderSpec" = 13;
+			"files" = (
+				6105FBB0CA6322F1D3A595D2,
+			);
+			"name" = "Embed App Extensions";
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
 		"50FCF5956B7BDF610828B507" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = D7B61112ADFD2D44AA9EEB60;
@@ -1335,12 +1504,14 @@
 				6FA21FD5D112574F2EC7C0FA,
 				F9187E824FE171A6F0EFAE28,
 				4D6FC5A1736DCA577CF68A90,
+				A20BB95E15D26111C5182FD6,
 				EDC0263597BF60BDB8301E61,
 				F2461BCFFE5DB8BC951FD26B,
 			);
 			"buildRules" = ();
 			"dependencies" = (
 				5AF79E40EE09C928EAA1BF0B,
+				A4C2D386AB0259F33DCDC427,
 			);
 			"name" = "Fandy";
 			"packageProductDependencies" = (
@@ -1516,6 +1687,7 @@
 				D94C31394813EBCC311C44EE,
 			);
 			"targets" = (
+				2F8A7BAD25491C26655C51D8,
 				C1E9827DB735CA9BAA54A540,
 				BF5585DB99B3652823128692,
 			);

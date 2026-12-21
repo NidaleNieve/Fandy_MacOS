@@ -3,6 +3,19 @@ import AppKit
 import ServiceManagement
 import FandyCore
 
+/// Formatter creation is costly; auto-updating locale and time zone keep cached output current.
+@MainActor enum DeadlineTimeFormat {
+    private static var formatters: [Bool: DateFormatter] = [:]
+    static func string(from date: Date, use24HourTime: Bool) -> String {
+        if let formatter = formatters[use24HourTime] { return formatter.string(from: date) }
+        let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent; formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = use24HourTime ? "HH:mm" : "h:mm a"
+        formatters[use24HourTime] = formatter
+        return formatter.string(from: date)
+    }
+}
+
 struct ScheduleReview: Identifiable {
     let id = UUID()
     var remaining: [WeeklyPeriod]
@@ -18,7 +31,11 @@ struct ScheduleReview: Identifiable {
 
 extension AppModel {
 
-    var menuSelectionID: String? { machine.state == .fault ? nil : machine.selected.id }
+    var menuSelectionID: String? {
+        guard machine.state != .fault else { return nil }
+        if machine.selected.kind == .system && !isSelected(machine.selected.id) { return nil }
+        return machine.selected.id
+    }
     var canSetActivationLimit: Bool { machine.state != .fault && (machine.state != .restoringSystem || machine.selected.kind == .system) }
     func toggleProfile(_ id: String) { select(machine.selected.id == id && id != "system" && machine.state != .fault ? "system" : id) }
     func activationConditionNote(_ profile: Profile) -> String? {
@@ -35,6 +52,7 @@ extension AppModel {
     }
     func applyActivationDefault(_ profile: Profile, remember: Bool = true) {
         clearActivation(); blockedScheduleID = nil
+        if remember { pendingApplicationLaunches.removeAll() }
         let rule = automation.activationDefaults[profile.id] ?? .init()
         switch rule.kind {
         case .forever:
@@ -88,8 +106,7 @@ extension AppModel {
         return "Default · " + (profiles.first { $0.id == automation.preferences.defaultProfileID }?.name ?? "System")
     }
     func formattedTime(_ date: Date) -> String {
-        let formatter = DateFormatter(); formatter.dateFormat = automation.preferences.use24HourTime ? "HH:mm" : "h:mm a"
-        return formatter.string(from: date)
+        DeadlineTimeFormat.string(from: date, use24HourTime: automation.preferences.use24HourTime)
     }
     func activateForever() {
         if case .forever = manualIntent?.limit, awaitingApplicationID == nil, watchedApplications.isEmpty { clearActivation(); evaluateSchedule() }
@@ -180,16 +197,20 @@ extension AppModel {
         select(profile.id, manual: false)
         if machine.selected.id == profile.id { applyActivationDefault(profile, remember: false) }
     }
+    /// A saved duration or application rule cannot resume as an indefinite selection.
+    var resumableDefaultID: String? {
+        let id = automation.preferences.defaultProfileID
+        if id != "system", let rule = automation.activationDefaults[id], rule.kind != .forever { return nil }
+        return id
+    }
     func evaluateSchedule() {
         guard powerLifecycle == .awake else { return }
         guard manualIntent == nil, !isQuitting, !savingCollection else { return }
         let active = ScheduleEngine.active(in: automation, at: wallClock())
         if blockedScheduleID != active?.id { blockedScheduleID = nil }
         let admitted = active?.id == blockedScheduleID ? nil : active
-        let id = admitted?.profileID ?? (defaultResumeBlocked ? "system" : automation.preferences.defaultProfileID)
-        guard let profile = profiles.first(where: { $0.id == id }) else { return }
-        // A saved duration or application rule must not resume as an indefinite selection.
-        if admitted == nil && profile.kind != .system && automation.activationDefaults[id].map({ $0.kind != .forever }) == true { return }
+        guard let id = admitted?.profileID ?? (defaultResumeBlocked ? "system" : resumableDefaultID),
+              let profile = profiles.first(where: { $0.id == id }) else { return }
         if machine.selected.id == id && (machine.state == .system || machine.state == .customActive || machine.state == .initializingCustom) {
             scheduledPeriodID = admitted?.id; return
         }
@@ -243,7 +264,7 @@ extension AppModel {
     func overrideScheduleConflict(_ id: UUID) {
         guard var review = scheduleReview, let incoming = review.remaining.first,
               let incumbent = review.accepted.first(where: { $0.id == id }) else { return }
-        let remainder = ScheduleEngine.overriding(incoming, in: [incumbent]).filter { $0.id != incoming.id }
+        let remainder = ScheduleEngine.overriding(incoming, in: [incumbent], preservingOccurrenceAt: wallClock()).filter { $0.id != incoming.id }
         review.accepted.removeAll { $0.id == id }; review.accepted += remainder
         scheduleReview = review; advanceReview()
     }
@@ -253,7 +274,7 @@ extension AppModel {
             guard let incoming = review.remaining.first else { break }
             let conflicts = ScheduleEngine.conflicts(incoming, in: review.accepted)
             if conflicts.isEmpty { review.accepted.append(incoming) }
-            else if override { review.accepted = ScheduleEngine.overriding(incoming, in: review.accepted) }
+            else if override { review.accepted = ScheduleEngine.overriding(incoming, in: review.accepted, preservingOccurrenceAt: wallClock()) }
             else {
                 if let baseline = review.currentBaseline { review.accepted = baseline }
                 if let original = review.originals.first(where: { $0.id == incoming.id }) { review.accepted.append(original) }

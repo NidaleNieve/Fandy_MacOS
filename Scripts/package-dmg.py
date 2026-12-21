@@ -76,6 +76,16 @@ def check_payload(app):
                 raise ValueError('App payload contains a developer home path; rebuild Release with path mapping')
 
 
+WIDGET = Path("Contents/PlugIns/FandyWidget.appex")
+
+
+def validate_widget_access(team, group, app, widget):
+    key = "com.apple.security.application-groups"
+    if (group != team + ".is.dsr.fandy.readings" or app.get(key) != [group]
+            or widget.get(key) != [group] or widget.get("com.apple.security.app-sandbox") is not True):
+        raise ValueError("Missing widget sandbox or mismatched app group")
+
+
 def verify_app(app):
     if not app.is_dir() or app.name != 'Fandy.app':
         raise ValueError('A signed Fandy.app bundle is required')
@@ -86,7 +96,15 @@ def verify_app(app):
     helper_team, helper_kind = signature(app / HELPER, 'is.dsr.fandy.fan-helper')
     if (team, kind) != (helper_team, helper_kind):
         raise ValueError('App/helper signing identities do not match')
-    for binary in [app / 'Contents/MacOS/Fandy', app / HELPER]:
+    widget = app / WIDGET
+    metadata = plistlib.loads((widget / 'Contents/Info.plist').read_bytes())
+    if signature(widget, 'is.dsr.fandy.widget') != (team, kind) or any(
+            metadata.get(k) != info.get(k) for k in ('CFBundleVersion', 'CFBundleShortVersionString', 'FandyGroup')):
+        raise ValueError('Widget and app signing or metadata mismatch')
+    def rights(path):
+        return plistlib.loads(run(['codesign', '-d', '--entitlements', ':-', path]).stdout)
+    validate_widget_access(team, info.get('FandyGroup'), rights(app), rights(widget))
+    for binary in [app / 'Contents/MacOS/Fandy', app / HELPER, widget / 'Contents/MacOS/FandyWidget']:
         if run(['lipo', '-archs', binary]).stdout.decode().strip() != 'arm64':
             raise ValueError('Unexpected architecture; Apple Silicon only for v1')
     check_payload(app)

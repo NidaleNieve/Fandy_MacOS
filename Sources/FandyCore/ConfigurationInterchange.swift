@@ -131,7 +131,13 @@ enum ImportValidation {
         }
     }
     static func automation(_ value: Any?) throws {
-        let object = try fields(value, allowed: ["periods", "pauses", "preferences", "activationDefaults"], path: "automation")
+        let object = try fields(value, allowed: ["periods", "pauses", "preferences", "activationDefaults", "hiddenBuiltIns"], path: "automation")
+        if let value = object["hiddenBuiltIns"] {
+            guard let ids = value as? [String], Set(ids).count == ids.count,
+                  Set(ids).isSubset(of: BuiltInProfiles.all.map(\.id)) else {
+                throw ScheduleError("Invalid hidden profiles.")
+            }
+        }
         if let value = object["activationDefaults"] { try defaults(value) }
         if let value = object["periods"] { try periods(value) }
         if let value = object["pauses"] { try pauses(value) }

@@ -170,3 +170,84 @@ private final class ScheduleClock: @unchecked Sendable {
     await model.prepareForTermination()
     #expect(ProfileStore(url: url).load().automation.preferences.defaultProfileID == "cool-chassis")
 }
+
+@MainActor @Test func recoveryFutureOverlapCannotRestartManuallyBlockedSchedule() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let clock = ScheduleClock(Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 5, hour: 9))!)
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true, wallClock: clock.now)
+    model.automation.periods = [.init(profileID: "school", weekday: 1, startMinute: 480, endMinute: 720)]
+    for _ in 0..<6 { await model.tick() }
+    model.select("system"); for _ in 0..<3 { await model.tick() }
+    #expect(model.isSelected("system") && model.blockedScheduleID != nil)
+    model.reviewPeriods([.init(profileID: "gaming", weekday: 1, startMinute: 600, endMinute: 660)])
+    model.resolveScheduleConflict(override: true)
+    await model.waitForCollection()
+    for _ in 0..<7 { await model.tick() }
+    #expect(model.isSelected("system") && model.blockedScheduleID != nil)
+    clock.set(Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 5, hour: 10, minute: 5))!)
+    for _ in 0..<7 { await model.tick() }
+    #expect(model.isSelected("gaming") && model.blockedScheduleID == nil)
+}
+
+@MainActor @Test func recoveryManualSystemSupersedesQueuedLaunchButAllowsFutureLaunch() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    @MainActor final class Catalog { var apps: [RunningProcess] = [] }
+    let catalog = Catalog()
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true, applicationCatalog: { catalog.apps })
+    var rule = ProfileActivationDefault(); rule.launchWhenOpened = true; rule.kind = .application
+    rule.applicationID = "example.game"; rule.applicationName = "Game"
+    model.setActivationDefault(rule, profileID: "gaming")
+    let local = try #require(ProcessCatalog.list(includeHelpers: true).first { $0.pid == ProcessInfo.processInfo.processIdentifier })
+    let app = RunningProcess(pid: local.pid, launched: local.launched, name: "Game", bundleID: "example.game", icon: nil)
+    catalog.apps = [app]
+    model.refreshApplicationAvailability(force: true)
+    #expect(!model.pendingApplicationLaunches.isEmpty)
+    model.select("system")
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while model.machine.state != .system && ContinuousClock.now < deadline { await Task.yield() }
+    try #require(model.machine.state == .system)
+    model.evaluateApplicationLaunches()
+    #expect(model.machine.selected.id == "system")
+    catalog.apps = []; model.refreshApplicationAvailability(force: true)
+    catalog.apps = [app]
+    model.refreshApplicationAvailability(force: true); model.evaluateApplicationLaunches()
+    #expect(model.machine.selected.id == "gaming")
+}
+
+@MainActor @Test func recoveryOvernightPauseSurvivesEditingTheFutureRemainder() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let date = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 5, hour: 1)))
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true, wallClock: { date })
+    let overnight = WeeklyPeriod(profileID: "school", weekday: 7, startMinute: 1260, endMinute: 240)
+    model.automation.periods = [overnight]
+    for _ in 0..<6 { await model.tick() }
+    model.select("system"); for _ in 0..<3 { await model.tick() }
+    #expect(model.blockedScheduleID == overnight.id)
+    model.reviewPeriods([.init(profileID: "gaming", weekday: 1, startMinute: 120, endMinute: 180)])
+    model.overrideScheduleConflict(overnight.id)
+    await model.waitForCollection()
+    for _ in 0..<7 { await model.tick() }
+    #expect(model.isSelected("system") && model.blockedScheduleID != nil)
+    #expect(Set(model.automation.periods.map(\.id)).count == 4)
+    await model.prepareForTermination()
+}
+
+@MainActor @Test func oneTimeSystemLaunchPreservesDefaultAndAllowsNormalRelaunch() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("profiles.json")
+    let original = AppModel(storeURL: url, autoStart: false, simulation: true)
+    original.select("cool-chassis")
+    await original.prepareForTermination()
+    let preview = AppModel(storeURL: url, autoStart: false, simulation: true, startInSystem: true)
+    for _ in 0..<7 { await preview.tick() }
+    #expect(preview.isSelected("system"))
+    #expect(preview.automation.preferences.defaultProfileID == "cool-chassis")
+    await preview.prepareForTermination()
+    let next = AppModel(storeURL: url, autoStart: false, simulation: true)
+    for _ in 0..<7 { await next.tick() }
+    #expect(next.isSelected("cool-chassis"))
+}

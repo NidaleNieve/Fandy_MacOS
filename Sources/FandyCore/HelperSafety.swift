@@ -58,7 +58,12 @@ public struct HelperSafety: Sendable {
         current.renewedAt = now; lease = current
         return safe
     }
-    public func expired(at now: Double) -> Bool { lease.map { !now.isFinite || now < $0.renewedAt || now - $0.renewedAt >= timeout || ($0.expiresAt.map { now >= $0 || !$0.isFinite } ?? false) } ?? false }
+    /// When the held lease lapses: heartbeat timeout or a trial's fixed expiry, whichever is first.
+    public var expiryDeadline: Double? { lease.map { min($0.renewedAt + timeout, $0.expiresAt ?? .infinity) } }
+    public func expired(at now: Double) -> Bool {
+        guard let lease, let deadline = expiryDeadline else { return false }
+        return !now.isFinite || now < lease.renewedAt || now >= deadline || lease.expiresAt?.isFinite == false
+    }
     /// Recheck after returning from any potentially blocking hardware adapter.
     public func requireLiveLease(at now: Double) throws {
         guard lease != nil, !restoring, !expired(at: now) else { throw ControlError.staleSession }
@@ -80,7 +85,8 @@ public enum PeerRequirement {
     /// Build the peer requirement from the signed team and fixed identifier.
     public static func make(team: String, identifier: String) throws -> String {
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-")
-        guard team.count == 10, team.unicodeScalars.allSatisfy({ allowed.contains($0) }), !identifier.isEmpty,
+        let teamCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        guard team.unicodeScalars.count == 10, team.unicodeScalars.allSatisfy({ teamCharacters.contains($0) }), !identifier.isEmpty,
               identifier.count <= 128, identifier.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { throw ControlError.unauthorized }
         return "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"\(identifier)\""
     }
@@ -97,7 +103,7 @@ public enum Wire {
         try autoreleasepool {
             guard !data.isEmpty, data.count <= maxBytes,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  Set(object.keys) == T.fields else { throw ControlError.malformedMessage }
+                  (Set(object.keys) == T.fields || (T.self == LeaseRequest.self && Set(object.keys) == T.fields.union(["m3Handover"]))) else { throw ControlError.malformedMessage }
             return try decode(type, from: data)
         }
     }
@@ -111,6 +117,8 @@ public enum Wire {
 }
 public protocol HelperCommand: Decodable { static var fields: Set<String> { get } }
 public struct LeaseRequest: Codable, Sendable, HelperCommand {
+    public var m3Handover: Bool?
+    public static func supportsHandover(_ model: String) -> Bool { ["Mac15,6", "Mac15,7"].contains(model) }
     public static let fields: Set<String> = ["version", "generation", "required"]
     public var version: Int
     public var generation: UInt64
@@ -167,7 +175,10 @@ public enum HelperPollingPolicy {
         if activeLease && !recoveryActive { return false }
         return elapsed >= (recoveryActive || restorationPending ? 0.5 : 1)
     }
+    /// Maximum time between helper wakes. A lease-only timer also wakes at its watchdog deadline.
     public static func interval(activeLease: Bool, recoveryActive: Bool, restorationPending: Bool) -> Double {
-        activeLease || recoveryActive || restorationPending ? 0.1 : 1
+        recoveryActive || restorationPending ? 0.1 : activeLease ? 0.5 : 1
     }
+    /// Lease deadline wakes may coalesce this late, matching the old 100 ms grid's bounds.
+    public static let deadlineLeeway = 0.1
 }

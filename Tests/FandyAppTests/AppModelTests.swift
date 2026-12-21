@@ -38,19 +38,37 @@ import FandyCore
     #expect(!model.unsavedChanges && model.saveError == nil)
     #expect(ProfileStore(url:url).load().profiles.first{$0.id=="school"}?.floor==20)
 }
-@MainActor @Test func customReorderingCannotDisplaceBuiltinsAndReportsBoundaries() async {
+@MainActor @Test func mixedReorderingPersistsAndRejectsInvalidBoundaries() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = AppModel(storeURL: directory.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    let url = directory.appendingPathComponent("profiles.json")
+    let model = AppModel(storeURL: url, autoStart: false, simulation: true)
     model.create(); await model.waitForCollection(); let first = model.editorSelection
-    #expect(!model.canMove(-1)); #expect(!model.canMove(1))
     model.create(); await model.waitForCollection(); let second = model.editorSelection
-    #expect(model.canMove(-1)); model.move(-1); await model.waitForCollection()
-    #expect(model.profiles.suffix(2).map(\.id) == [second, first])
-    #expect(!model.canMove(-1)); #expect(model.canMove(1))
-    model.editorSelection = "gaming"
-    #expect(!model.canMove(-1)); #expect(!model.canMove(1))
-    #expect(model.profiles.prefix(6).map(\.id) == BuiltInProfiles.all.map(\.id))
+    model.automation.preferences.defaultProfileID = first
+    model.automation.periods = [.init(profileID: second, weekday: 3, startMinute: 100, endMinute: 110)]
+    let automation = model.automation
+    let generation = model.machine.generation
+    #expect(!model.moveProfile(first, toGap: -1))
+    #expect(!model.moveProfile(first, toGap: 9))
+    #expect(!model.moveProfile("absent", toGap: 1))
+    #expect(!model.moveProfile(first, toGap: 6))
+    #expect(!model.moveProfile(first, toGap: 7))
+    #expect(model.moveProfile(second, toGap: 1))
+    #expect(!model.moveProfile(first, toGap: 0))
+    await model.waitForCollection()
+    #expect(model.moveProfile(first, toGap: 0))
+    await model.waitForCollection()
+    #expect(model.moveProfile("system", toGap: 8))
+    await model.waitForCollection()
+    let expected = [first, second, "max", "system-plus", "cool-chassis", "gaming", "school", "system"]
+    #expect(model.profiles.map(\.id) == expected)
+    #expect(model.editorSelection == second && model.machine.generation == generation)
+    let saved = ProfileStore(url: url).load()
+    #expect(saved.profiles.map(\.id) == expected && saved.automation == automation && saved.issues.isEmpty)
+    let menu = NSMenu()
+    StatusMenu(model: model, install: false).rebuild(menu)
+    #expect(menu.items.prefix(8).map(\.title) == saved.profiles.map(\.name))
 }
 @MainActor @Test func powerResetPreservesGenerationAndFailedRestorationIsNotSystem() async throws {
     let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -280,6 +298,7 @@ private actor DeferredControlClient: PrivilegedFanClient {
                          client: client, capabilities: release, helperAvailable: { true }, clock: { 10 })
     await model.tick()
     #expect(model.machine.state == .fault); #expect(!model.isSelected("system"))
+    #expect(!model.profileButtonActive("system"))
     #expect(model.helperHealth == .fault); #expect(await client.counts().0 == 0)
 }
 
@@ -298,10 +317,19 @@ private actor MaximumClient: PrivilegedFanClient {
     var applies = 0
     var restores = 0
     var blocker: String?
+    var handoverActive = false
+    var ownershipFault: String?
     func block() { blocker = "Known competing fan controller is running." }
+    func observeOwnership(manual: Bool, handover: Bool) {
+        for index in fans.indices { fans[index].mode = manual ? .manual : .system }
+        handoverActive = handover
+        ownershipFault = manual || handover ? ControlError.restorationUnverified.localizedDescription : nil
+    }
     func status() -> HelperStatus {
         var snapshot = monitoringFixture(); snapshot.fans = fans
-        var status = HelperStatus(automaticVerified: fans.allSatisfy { $0.mode == .automatic }, manualQualified: true, snapshot: snapshot)
+        snapshot.fanHandoverActive = handoverActive
+        var status = HelperStatus(automaticVerified: snapshot.appleOwnershipObserved, manualQualified: true,
+            snapshot: snapshot, fault: ownershipFault)
         status.recoveryBlocker = blocker; return status
     }
     func apply(_ targets: [FanTarget], generation: UInt64) throws { try apply(targets, generation: generation, required: []) }
@@ -346,6 +374,41 @@ private actor MaximumClient: PrivilegedFanClient {
     }
 }
 
+@MainActor @Test(arguments: [true, false])
+func maximumExplainsObservedOwnershipBlockerAndClearsWhenAutomatic(manual: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let client = MaximumClient()
+    await client.observeOwnership(manual: manual, handover: !manual)
+    let caps = HardwareCapabilities(model: "Test", stage: .qualifiedControl, topology: .referenceSupported,
+        automaticRestoration: .referenceSupported, manualTransaction: .referenceSupported)
+    let model = AppModel(storeURL: directory.appendingPathComponent("profiles.json"), autoStart: false,
+        client: client, capabilities: caps, helperAvailable: { true }, clock: { 10 })
+
+    await model.tick()
+    #expect(model.helperHealth == .monitoring && model.ownership == .manualObserved)
+    #expect(model.menuSelectionID == nil)
+    #expect(!model.profileButtonActive("system") && !model.profileButtonActive("max"))
+    #expect(!model.canActivate(BuiltInProfiles.maximum))
+    let reason = manual ? "A fan is in manual mode. Return the fans to macOS control first."
+                        : "A firmware fan handover is active. Return the fans to macOS control first."
+    #expect(model.eligibility(BuiltInProfiles.maximum).reason == reason)
+    #expect(model.statusText == reason)
+    model.select("max")
+    #expect(model.machine.selected.kind == .system)
+    let export = try #require(JSONSerialization.jsonObject(with: model.sanitizedDiagnostics()) as? [String: Any])
+    #expect(export["controlBlocker"] as? String == (manual ? "manualFanMode" : "firmwareHandoverActive"))
+    let counts = await client.counts()
+    #expect(counts.0 == 0 && counts.1 == 0)
+
+    await client.observeOwnership(manual: false, handover: false)
+    await model.tick()
+    #expect(model.isSelected("system") && model.canActivate(BuiltInProfiles.maximum))
+    #expect(model.menuSelectionID == "system")
+    let recovered = try #require(JSONSerialization.jsonObject(with: model.sanitizedDiagnostics()) as? [String: Any])
+    #expect(recovered["controlBlocker"] == nil)
+}
+
 @MainActor @Test func competingControllerRemovesProductionEligibilityBeforeClick() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -355,6 +418,11 @@ private actor MaximumClient: PrivilegedFanClient {
     let model = AppModel(storeURL: directory.appendingPathComponent("profiles.json"), autoStart: false,
         client: client, capabilities: caps, helperAvailable: { true }, clock: { 10 })
     await model.tick(); #expect(!model.canActivate(BuiltInProfiles.maximum)); #expect(model.hardwareError != nil)
+    #expect(model.eligibility(BuiltInProfiles.maximum).reason == "Known competing fan controller is running.")
+    let diagnostics = try model.sanitizedDiagnostics()
+    let export = try #require(JSONSerialization.jsonObject(with: diagnostics) as? [String: Any])
+    #expect(export["controlBlocker"] as? String == "exclusiveControlUnavailable")
+    #expect(!String(decoding: diagnostics, as: UTF8.self).contains("Known competing fan controller"))
     model.select("max"); #expect(model.machine.selected.kind == .system)
     #expect(await client.counts().0 == 0)
 }
@@ -495,4 +563,15 @@ private actor EnvelopeClient: PrivilegedFanClient {
     model.select("gaming"); await model.tick()
     #expect(model.machine.selected.id == "system" && model.machine.generation == generation)
     await model.prepareForTermination()
+}
+
+@MainActor @Test func startupHandbackCannotClaimAnActiveProfileWithoutAnyReadings() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false,
+                         client: MaximumClient(), helperAvailable: { true })
+    _ = try model.machine.select(BuiltInProfiles.system)
+    let active = model.profileButtonActive("system")
+    #expect(!active)
+    #expect(model.menuSelectionID == nil)
 }

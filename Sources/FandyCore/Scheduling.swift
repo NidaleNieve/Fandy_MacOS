@@ -88,20 +88,34 @@ public struct AppPreferences: Codable, Sendable, Equatable {
     }
 }
 public struct AutomationConfiguration: Codable, Sendable, Equatable {
+    public var hiddenBuiltIns: Set<String> = []
     public var periods: [WeeklyPeriod] = []
     public var pauses: [SchedulePause] = []
     public var preferences = AppPreferences()
     public var activationDefaults: [String: ProfileActivationDefault] = [:]
     public init() {}
-    private enum CodingKeys: String, CodingKey { case periods, pauses, preferences, activationDefaults }
+    private enum CodingKeys: String, CodingKey { case periods, pauses, preferences, activationDefaults, hiddenBuiltIns }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        hiddenBuiltIns = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenBuiltIns) ?? []
+        hiddenBuiltIns.formIntersection(BuiltInProfiles.all.map(\.id))
         periods = try c.decodeIfPresent([WeeklyPeriod].self, forKey: .periods) ?? []
         pauses = try c.decodeIfPresent([SchedulePause].self, forKey: .pauses) ?? []
         preferences = try c.decodeIfPresent(AppPreferences.self, forKey: .preferences) ?? .init()
         activationDefaults = try c.decodeIfPresent([String: ProfileActivationDefault].self, forKey: .activationDefaults) ?? [:]
     }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(periods, forKey: .periods)
+        try c.encode(pauses, forKey: .pauses)
+        try c.encode(preferences, forKey: .preferences)
+        try c.encode(activationDefaults, forKey: .activationDefaults)
+        if !hiddenBuiltIns.isEmpty {
+            try c.encode(hiddenBuiltIns.sorted(), forKey: .hiddenBuiltIns)
+        }
+    }
     public func validate(profileIDs: Set<String>, allowConflicts: Bool = false) throws {
+        guard hiddenBuiltIns.isSubset(of: BuiltInProfiles.all.map(\.id)) else { throw ScheduleError("Unknown hidden profile.") }
         guard periods.count <= 1024, pauses.count <= 256, preferences.menuSensors.count <= 16,
               (1...44_640).contains(preferences.customFanSpeedDurationMinutes),
               Set(periods.map(\.id)).count == periods.count, Set(pauses.map(\.id)).count == pauses.count,
@@ -166,7 +180,9 @@ public enum ScheduleEngine {
         }
     }
     /// Override subtracts only overlapping minutes. Every non-overlapping remainder survives.
-    public static func overriding(_ incoming: WeeklyPeriod, in existing: [WeeklyPeriod]) -> [WeeklyPeriod] {
+    public static func overriding(_ incoming: WeeklyPeriod, in existing: [WeeklyPeriod],
+                                  preservingOccurrenceAt date: Date? = nil) -> [WeeklyPeriod] {
+        let activeMinute = date.flatMap { minuteOfWeek(at: $0, calendar: .current) }
         var result: [WeeklyPeriod] = []
         for period in existing where period.id != incoming.id {
             guard !conflicts(incoming, in: [period]).isEmpty else { result.append(period); continue }
@@ -176,7 +192,9 @@ public enum ScheduleEngine {
                 var cursor = piece.start
                 while cursor < piece.end {
                     let end = min(piece.end, (cursor / 1440 + 1) * 1440)
-                    result.append(WeeklyPeriod(profileID: period.profileID, weekday: cursor / 1440 + 1,
+                    // Keep a manual pause attached to the surviving current occurrence only.
+                    let id = activeMinute.map { (cursor..<end).contains($0) } == true ? period.id : UUID()
+                    result.append(WeeklyPeriod(id: id, profileID: period.profileID, weekday: cursor / 1440 + 1,
                                                startMinute: cursor % 1440, endMinute: end % 1440 == 0 ? 1440 : end % 1440))
                     cursor = end
                 }
@@ -184,13 +202,15 @@ public enum ScheduleEngine {
         }
         return result + [incoming]
     }
+    private static func minuteOfWeek(at date: Date, calendar: Calendar) -> Int? {
+        let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
+        guard let day = components.weekday, let hour = components.hour, let minute = components.minute else { return nil }
+        return (day + 5) % 7 * 1440 + hour * 60 + minute
+    }
     /// Calendar scheduling uses local wall time; DST gaps/repetitions follow Calendar components.
     /// A repeated hour is active on both occurrences. Temporary durations use a separate clock.
     public static func active(in config: AutomationConfiguration, at date: Date, calendar: Calendar = .current) -> WeeklyPeriod? {
-        let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
-        guard let day = components.weekday, let hour = components.hour, let minute = components.minute else { return nil }
-        let isoDay = (day + 5) % 7
-        let weekMinute = isoDay * 1440 + hour * 60 + minute
+        guard let weekMinute = minuteOfWeek(at: date, calendar: calendar) else { return nil }
         return config.periods.first { period in
             period.enabled && period.segments.contains { $0.start <= weekMinute && weekMinute < $0.end }
             && !config.pauses.contains { $0.contains(date, profile: period.profileID) }

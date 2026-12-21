@@ -98,6 +98,11 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
         guard observed.value == 0 else { throw ControlError.restorationUnverified }
         ownsForceTest = false
     }
+    private var delayedHandover = false
+    func setDelayedHandover(_ enabled: Bool) {
+        delayedHandover = enabled && device.identity.chip == "Apple M3 Pro" && LeaseRequest.supportsHandover(device.identity.model)
+        if delayedHandover { commandLog.notice("M3 Pro startup enabled for this lease") }
+    }
     func setControlRequirements(_ required: Set<SensorRole>) { controlRequirements = required }
     func normalizedTargets(_ targets: [FanTarget]) throws -> [FanTarget] {
         try normalizedTargets(targets, fans: enumerateFans())
@@ -112,12 +117,12 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
             return FanTarget(fan.id, min(fan.maximumRPM, rounded))
         }
     }
-    private func applyReferenceTargets(_ targets: [FanTarget], interface: FanInterface) throws {
+    private func applyReferenceTargets(_ targets: [FanTarget], interface: FanInterface, baseline: [Fan]) throws {
         let token = admittedOperation ?? cancellation.token()
         guard let sampler else { throw ControlError.invalidSnapshot }
         try ReferenceFanTransaction.apply(targets, interface: interface, transport: self,
             clock: { ProcessInfo.processInfo.systemUptime }, read: { [reader] in try reader.read($0) },
-            fans: { [self] in try enumerateFans() }, requiresForceTestOwnership: ownsForceTest, check: { [self] in
+            fans: { [self] in try enumerateFans() }, expectedFans: baseline, requiresForceTestOwnership: ownsForceTest, delayedHandover: delayedHandover, check: { [self] in
                 try cancellation.require(token)
                 try RecoveryOwnershipProbe.requireNoKnownController()
                 let snapshot = try sampler.snapshot(), now = ProcessInfo.processInfo.systemUptime
@@ -143,7 +148,7 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
     }
     func applyValidatedTargets(_ targets: [FanTarget], fans baseline: [Fan]) throws {
         guard device.capabilities.canControl, let interface else { throw ControlError.hardwareUnqualified }
-        if !interface.locallyTested { try applyReferenceTargets(targets, interface: interface); return }
+        if !interface.locallyTested { try applyReferenceTargets(targets, interface: interface, baseline: baseline); return }
         transactionToken = admittedOperation ?? cancellation.token()
         defer { transactionToken = nil }
         try RecoveryOwnershipProbe.requireNoKnownController()

@@ -76,7 +76,7 @@ import FandyCore
             name.lineBreakMode = .byTruncatingTail; name.alignment = .left
             value.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold); value.alignment = .right
             row.addArrangedSubview(name); row.addArrangedSubview(value)
-            name.widthAnchor.constraint(equalToConstant: 112).isActive = true
+            name.widthAnchor.constraint(equalToConstant: 92).isActive = true
             value.widthAnchor.constraint(equalToConstant: MenuTemperatureReadout.valueWidth).isActive = true
             row.toolTip = reading.name + ": " + reading.value
             stack.addArrangedSubview(row); text.append(row.toolTip!)

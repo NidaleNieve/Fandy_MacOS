@@ -10,7 +10,8 @@ int32_t fandy_smc_read(FandySMC *connection, const char *key, FandySMCValue *val
 int32_t fandy_smc_key_at(FandySMC *connection, uint32_t index, char key[5]);
 // Caller owns the returned array. Missing APIs return an empty array or NULL.
 #include <CoreFoundation/CoreFoundation.h>
-CFArrayRef fandy_hid_temperatures(void) CF_RETURNS_RETAINED;
+// Read only services whose Product name is in `names`; NULL reads every temperature service.
+CFArrayRef fandy_hid_temperatures(CFSetRef names) CF_RETURNS_RETAINED;
 
 // Detect the known TG Pro helper without returning process details.
 // 1 = TG Pro helper detected; 0 = not observed; -1 = enumeration unavailable.

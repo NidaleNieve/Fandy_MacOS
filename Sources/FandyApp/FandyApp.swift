@@ -10,7 +10,8 @@ enum FandyApp {
         do { diagnostic = try HelperDiagnosticAction.parse(CommandLine.arguments) }
         catch { FileHandle.standardError.write(Data("Conflicting helper diagnostic actions.\n".utf8)); exit(1) }
         let checking = CommandLine.arguments.contains("--functional-check")
-        let model = AppModel(storeURL: checking || diagnostic != nil ? FileManager.default.temporaryDirectory.appendingPathComponent("FandyCheck-\(UUID().uuidString)/profiles.json") : nil, autoStart: diagnostic == nil, simulation: CommandLine.arguments.contains("--simulation"))
+        let model = AppModel(storeURL: checking || diagnostic != nil ? FileManager.default.temporaryDirectory.appendingPathComponent("FandyCheck-\(UUID().uuidString)/profiles.json") : nil, autoStart: diagnostic == nil, simulation: CommandLine.arguments.contains("--simulation"),
+                             startInSystem: CommandLine.arguments.contains("--start-in-system"))
         let delegate = AppDelegate(); delegate.model = model
         application.delegate = delegate
         if let diagnostic {

@@ -9,26 +9,54 @@ struct MenuSensor: Identifiable, Sendable {
     let keys: [String]
     let role: SensorRole?
     let estimate: Bool
+    static func hidChoices(_ names: [String]) -> [Self] {
+        let groups = Dictionary(grouping: names, by: { $0 })
+        return groups.compactMap { $0.value.count == 1 ? $0.key : nil }.sorted().map {
+            Self(id: "hid:" + $0, name: $0 + " · HID", keys: ["HID:" + $0], role: nil, estimate: false)
+        }
+    }
+    static func reported(_ choices: [Self], roles: Set<SensorRole>) -> [Self] {
+        guard !roles.isEmpty else { return choices }
+        return choices.filter { $0.role.map(roles.contains) ?? true }
+    }
+    static func unavailable(_ selected: [String], choices: [Self]) -> [String] {
+        let known = Set(choices.map(\.id))
+        return selected.filter { !known.contains($0) }
+    }
+    static func sections(_ choices: [Self], selected: [String], search: String) -> (visible: [Self], collapsed: [Self]) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pinned = Set(selected)
+        var named: [Self] = [], raw: [Self] = [], collapsed: [Self] = []
+        for item in choices where query.isEmpty || item.name.localizedCaseInsensitiveContains(query) {
+            if !item.isRaw { named.append(item) }
+            else if !query.isEmpty || pinned.contains(item.id) { raw.append(item) }
+            else { collapsed.append(item) }
+        }
+        return (named + raw, collapsed)
+    }
     var isRaw: Bool { id.hasPrefix("key:") || id.hasPrefix("hid:") }
 }
 
 actor DisplaySensorReader {
     private var reader: SMCReader?
+    private let hidRead: @Sendable (Set<String>?) -> [HIDTemperature]
+    /// `nil` reads every HID temperature service (discovery); a set reads only those services.
+    init(hid: @escaping @Sendable (Set<String>?) -> [HIDTemperature] = { HIDTemperatureReader.read(names: $0) }) { hidRead = hid }
     func discover() throws -> (smc: [DiscoveredSensor], hid: [HIDTemperature]) {
         if reader == nil { reader = try SMCReader() }
         let smc = try reader!.enumerate(prefix: "T").filter { ["flt ", "sp78", "ioft"].contains($0.type) && $0.value.map { $0 > 0 && $0 < 150 } == true }
-        return (smc, HIDTemperatureReader.read())
+        return (smc, hidRead(nil))
     }
     func values(_ keys: [String]) -> [String: Double] {
-        guard let reader else { return [:] }
         var result: [String: Double] = [:]
-        let hid = keys.contains { $0.hasPrefix("HID:") } ? HIDTemperatureReader.read() : []
-        for key in Set(keys) {
-            if key.hasPrefix("HID:") {
-                let readings = hid.filter { $0.name == String(key.dropFirst(4)) }
-                if readings.count == 1 { result[key] = readings[0].celsius }
-                continue
-            }
+        let unique = Set(keys), hidKeys = unique.filter { $0.hasPrefix("HID:") }
+        if !hidKeys.isEmpty {
+            // Duplicate service names stay ambiguous and unavailable.
+            let readings = Dictionary(grouping: hidRead(Set(hidKeys.map { String($0.dropFirst(4)) })), by: \.name)
+            for key in hidKeys { if let only = readings[String(key.dropFirst(4))], only.count == 1 { result[key] = only[0].celsius } }
+        }
+        guard let reader else { return result }
+        for key in unique.subtracting(hidKeys) {
             if let sample = try? reader.read(key), let value = sample.value, value > 0, value < 150 { result[key] = value }
         }
         return result
@@ -57,8 +85,7 @@ actor DisplaySensorReader {
         do {
             let catalog = try await reader.discover(); let sensors = catalog.smc
             choices += sensors.map { MenuSensor(id: "key:\($0.key)", name: "\($0.key) · raw temperature", keys: [$0.key], role: nil, estimate: false) }
-            let names = Set(catalog.hid.map(\.name)).sorted()
-            choices += names.map { MenuSensor(id: "hid:" + $0, name: $0 + " · HID", keys: ["HID:" + $0], role: nil, estimate: false) }
+            choices += MenuSensor.hidChoices(catalog.hid.map(\.name))
             // Display-region IDs do not identify physical core numbers.
             if identity.model == SensorRegistry.model {
                 let keys = Set(sensors.map(\.key))
@@ -109,11 +136,6 @@ actor DisplaySensorReader {
     }
     func title(for id: String) -> String { choices.first { $0.id == id }?.name ?? id }
     func valueText(for id: String) -> String { Date().timeIntervalSince(publishedAt) <= 3 ? (displayed[id] ?? "Unavailable") : "Unavailable" }
-    var compactText: String { choices.compactMap { choice in displayed[choice.id].map { text in
-        let short = choice.role.map { role in role == .cpuAverage ? "CPU" : role == .gpuAverage ? "GPU" : choice.name } ?? choice.name.components(separatedBy: " · ").first!
-        let fresh = Date().timeIntervalSince(publishedAt) <= 3 ? text : "Unavailable"
-        return "\(short) \(fresh.replacingOccurrences(of: " · estimate", with: " ≈").replacingOccurrences(of: " · candidate", with: " ?"))"
-    } }.joined(separator: "  ") }
 }
 
 @MainActor enum SensorMenuDiagnostics {

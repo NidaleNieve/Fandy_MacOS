@@ -12,6 +12,8 @@ private final class CompatibilitySMC: SMCStructTransport {
     var packets: [(String, UInt8)] = []
     var failKey: String?
     var failRead: String?
+    var acceptManualAfter = 0.0
+    var delayedFlag = false
     var modeDelays: [String: Double] = [:]
     var pendingModes: [String: (Double, Double)] = [:]
     var blockDirect = false
@@ -66,7 +68,7 @@ private final class CompatibilitySMC: SMCStructTransport {
             output.replaceSubrange(48..<(48 + old.size), with: old.bytes)
         } else if input[42] == 6 {
             if failKey == key { output[40] = 0x82 }
-            else if blockDirect && key.hasSuffix("Md") && input[48] == 1 && values["Ftst"]?.value == 0 { output[40] = 0x82 }
+            else if blockDirect && key.hasSuffix("Md") && input[48] == 1 && (values["Ftst"]?.value == 0 || now < acceptManualAfter) { output[40] = 0x82 }
             else {
                 let value = SMCDecoder.decode(type: old.type, bytes: Array(input[48..<(48 + old.size)]))!
                 put(key, value, old.type, attributes: old.attributes); writes.append((key, value))
@@ -75,6 +77,10 @@ private final class CompatibilitySMC: SMCStructTransport {
                     pendingModes[key] = (now + delay, value)
                 }
                 if key == "Ftst" && value == 1 {
+                    if delayedFlag {
+                        put(key, 0, "ui8 ")
+                        pendingModes[key] = (now + 0.4, 1)
+                    }
                     for id in 0..<Int(values["FNum"]!.value!) { put("F\(id)Md", 0, "ui8 ") }
                 }
             }
@@ -118,6 +124,38 @@ func referenceFamiliesSelectTheirOwnCompleteGroups(_ item: (String, String)) thr
     #expect(!DeviceIdentity(model: "MacBookPro16,1", chip: "Intel Core i9", appleSilicon: false).supportedNotebook)
     #expect(!DeviceIdentity(model: "Mac16,10", chip: "Apple M4", appleSilicon: true).supportedNotebook)
     #expect(!DeviceIdentity(model: "Mac17,9", chip: "Apple M50 Pro", appleSilicon: true).supportedNotebook)
+}
+@Test(arguments: ["Mac15,6", "Mac15,7"])
+func m3ProUsesMeasuredChipSensorFamilies(_ model: String) throws {
+    let fixture = CompatibilitySMC(model: model, chip: "Apple M3 Pro")
+    fixture.values = fixture.values.filter { !$0.key.hasPrefix("T") }
+    // Synthetic temperatures using key names observed in iSMC's M3 Pro captures.
+    for key in ["Te05", "Te0P", "Te0S", "Tg05", "Ts0P", "Ts1P", "TaLP", "TaTP", "TaRF"] {
+        fixture.put(key, 40, "flt ")
+    }
+    fixture.put("Tp0b", 68, "flt ")
+    fixture.put("Tp1J", 72, "flt ")
+    fixture.put("Tg0v", 61, "flt ")
+    for key in ["Tf04", "Tf14", "Tf24"] { fixture.put(key, 95, "flt ") }
+
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: fixture.read)
+    let capabilities = try DeviceRegistry.validate(report: DeviceRegistry.report(device: device),
+        capabilities: device.capabilities, identity: fixture.identity)
+    #expect(capabilities.permits(BuiltInProfiles.gaming))
+    #expect(capabilities.permits(BuiltInProfiles.coolChassis))
+    #expect(!device.acquisitionKeys.contains { $0.hasPrefix("Tf") })
+    for (role, expected) in [(SensorRole.cpuPeak, 72.0), (.gpuPeak, 61.0)] {
+        let mapping = try #require(device.mappings.first { $0.role == role })
+        let reading = mapping.reading(sequence: 1, qualified: capabilities.verifiedRoles.contains(role),
+            now: fixture.now, read: fixture.read)
+        #expect(try reading.value(now: fixture.now) == expected)
+    }
+
+    fixture.failRead = "Tp1J"
+    let invalid = DeviceRegistry.resolve(identity: fixture.identity, read: fixture.read)
+    #expect(!invalid.capabilities.permits(BuiltInProfiles.gaming))
+    #expect(invalid.capabilities.permits(BuiltInProfiles.maximum))
+    #expect(fixture.writes.isEmpty)
 }
 @Test func variantAbsentKeysAreResolvedOnceButAcquisitionNeverDropsMembers() throws {
     let fixture = CompatibilitySMC(); let absent = DeviceRegistry.candidates(for: fixture.identity).performance.last!
@@ -870,4 +908,84 @@ func everyNotebookUsesProductionPacketDiscovery(_ model: String) throws {
         #expect(index > 1 && trace.steps[index - 1] == "metadata" && trace.steps[index - 2] == "check")
     }
     #expect(io.writes.count == 2)
+}
+
+@Test(arguments: ["Mac15,6", "Mac15,7"])
+func m3ProIndexedEfficiencyProbeContributesToPeakAndGPUIsMandatory(_ model: String) throws {
+    let fixture = CompatibilitySMC(model: model, chip: "Apple M3 Pro")
+    fixture.values = fixture.values.filter { !$0.key.hasPrefix("T") }
+    for key in ["Te05", "Te0P", "Te0S", "Tp05", "Tp1J", "Tf14"] { fixture.put(key, 40, "flt ") }
+    fixture.put("Te0H", 79, "flt ")
+    fixture.put("Te0L", 98, "flt ") // Other M3 variants.
+    let idle = DeviceRegistry.resolve(identity: fixture.identity, read: fixture.read)
+    #expect(!idle.capabilities.permits(BuiltInProfiles.systemPlus))
+    #expect(idle.capabilities.permits(BuiltInProfiles.maximum))
+    fixture.put("Tg05", 55, "flt ")
+    fixture.put("Tg0v", 52, "flt ")
+    let reader = SMCReader(transport: fixture, clock: { fixture.now })
+    let device = DeviceRegistry.resolve(identity: fixture.identity, read: reader.read)
+    let caps = try DeviceRegistry.validate(report: DeviceRegistry.report(device: device),
+        capabilities: device.capabilities, identity: fixture.identity)
+    #expect(caps.permits(BuiltInProfiles.systemPlus))
+    let sampler = try HardwareSnapshotReader(device: device, reader: reader, clock: { fixture.now })
+    let active = try sampler.snapshot()
+    #expect(try active.value(.cpuPeak, now: fixture.now) == 79)
+    #expect(try active.value(.gpuPeak, now: fixture.now) == 55)
+    fixture.values.removeValue(forKey: "Tg05")
+    let dropout = try sampler.snapshot()
+    #expect(throws: ControlError.sensorUnavailable(.gpuPeak)) {
+        try dropout.validate(now: fixture.now, required: SensorRole.safety)
+    }
+    try dropout.validateFans(now: fixture.now)
+    #expect(fixture.writes.isEmpty)
+}
+
+@Test func referenceTransactionRejectsChangedHeldTargetBeforeWriting() throws {
+    let fixture = CompatibilitySMC()
+    for fan in 0..<2 { fixture.put("F\(fan)Md", 1, "ui8 ") }
+    #expect(throws: ControlError.restorationUnverified) {
+        try fixture.apply { fixture.put("F0Tg", 3500, "flt ", attributes: 212) }
+    }
+    #expect(fixture.writes.isEmpty)
+}
+
+@Test func delayedM3HandoverRequiresOptInAndCancelsPendingRequest() throws {
+    func run(_ enabled: Bool, cancel: Bool) throws -> CompatibilitySMC {
+        let f = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+        f.blockDirect = true
+        f.delayedFlag = true
+        do {
+            try ReferenceFanTransaction.apply([FanTarget(0, 2500), FanTarget(1, 2600)], interface: f.interface(), transport: f,
+                clock: { f.now }, read: f.read, fans: f.fans, delayedHandover: enabled,
+                check: { if cancel && f.now > 10.1 { throw ControlError.staleSession } }, pause: { f.now += 0.05 })
+        } catch {
+            if enabled && !cancel { throw error }
+            #expect(!f.writes.contains { $0.0.hasSuffix("Tg") })
+        }
+        return f
+    }
+    #expect(try run(false, cancel: false).writes.count == 1)
+    #expect(try run(true, cancel: false).writes.last?.0 == "F1Tg")
+    let interrupted = try run(true, cancel: true)
+    #expect(interrupted.writes.last?.0 == "Ftst" && interrupted.writes.last?.1 == 0)
+}
+
+@Test func m3TemporaryRefusalNeverExtendsAcquisitionBudget() throws {
+    for wait in [1.0, 14.0] {
+        let f = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+        f.blockDirect = true
+        f.acceptManualAfter = f.now + wait
+        let start = f.now
+        func apply() throws {
+            try ReferenceFanTransaction.apply([FanTarget(0, 2500), FanTarget(1, 2600)], interface: f.interface(), transport: f,
+                clock: { f.now }, read: f.read, fans: f.fans, delayedHandover: true,
+                check: {}, pause: { f.now += 0.05 })
+        }
+        if wait < 7 { try apply(); #expect(f.writes.last?.0 == "F1Tg") }
+        else {
+            #expect(throws: ControlError.staleSession) { try apply() }
+            #expect(!f.writes.contains { $0.0.hasSuffix("Tg") })
+        }
+        #expect(f.now - start <= 7.06)
+    }
 }

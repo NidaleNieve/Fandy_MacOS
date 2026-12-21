@@ -14,6 +14,7 @@ import FandyHardware
     private var generation: UInt64?
     private var helperGeneration: UInt64 = 0
     private var operationToken = UUID()
+    private var accepted: AcceptedTargets?
     private let restorationFlight = RestorationFlight()
     private func signingTeam() throws -> String {
         var own: SecCode?, code: SecStaticCode?, information: CFDictionary?
@@ -32,7 +33,7 @@ import FandyHardware
         let token = UUID(); connectionToken = token; helperGeneration = 0
         connection.invalidationHandler = { [weak self] in Task { @MainActor in
             guard let self, self.connectionToken == token else { return }
-            self.connection=nil; self.lease=nil; self.latest=nil; self.generation=nil; self.operationToken=UUID()
+            self.connection=nil; self.lease=nil; self.latest=nil; self.generation=nil; self.operationToken=UUID(); self.accepted=nil
         } }
         connection.interruptionHandler=connection.invalidationHandler
         self.connection=connection;connection.resume();return connection
@@ -75,7 +76,7 @@ import FandyHardware
     }
     func disconnectForRecoveryTest() {
         connectionToken = UUID(); connection?.invalidate(); connection = nil
-        lease = nil; latest = nil; generation = nil; operationToken = UUID()
+        lease = nil; latest = nil; generation = nil; operationToken = UUID(); accepted = nil
     }
     /// Send fixed invalid requests to an observation-only helper.
     func checkObservationProtocol() async throws -> [String] {
@@ -189,7 +190,10 @@ import FandyHardware
     func apply(_ targets: [FanTarget], generation requested: UInt64, required: Set<SensorRole>) async throws {
         if !runtimeCapabilities.permits(required: required) { _ = try await status() }
         guard runtimeCapabilities.permits(required: required) else { throw ControlError.hardwareUnqualified }
+        if generation == requested, let lease, TargetRenewal.canDefer(targets, generation: requested, required: required, lease: lease,
+            accepted: accepted, status: latest, now: ProcessInfo.processInfo.systemUptime) { return }
         let token = UUID(); operationToken = token
+        accepted = nil
         if generation != requested || lease == nil {
             var status = try await status()
             try requireCurrent(token)
@@ -210,7 +214,12 @@ import FandyHardware
                 try snapshot.validate(now: ProcessInfo.processInfo.systemUptime, required: required)
                 guard helperGeneration < UInt64.max else { throw ControlError.staleSession }
                 helperGeneration += 1
-                let request = try Wire.encode(LeaseRequest(generation: helperGeneration, required: required))
+                var admission = LeaseRequest(generation: helperGeneration, required: required)
+                if UserDefaults.standard.bool(forKey: "experimentalM3Handover"),
+                   LeaseRequest.supportsHandover(runtimeCapabilities.model), DeviceIdentity.current.chip == "Apple M3 Pro" {
+                    admission.m3Handover = true
+                }
+                let request = try Wire.encode(admission)
                 let data = try await dataCall(operation: "lease") { proxy, reply in proxy.beginLease(request, withReply: reply) }
                 try requireCurrent(token)
                 let received = try Wire.decode(ControlLease.self, from: data)
@@ -228,15 +237,18 @@ import FandyHardware
         try requireCurrent(token)
         guard let lease else { throw ControlError.helperUnavailable }
         let request = try Wire.encode(TargetRequest(leaseID: lease.id, generation: lease.generation, snapshotID: snapshot.id, targets: targets))
+        let sentAt = ProcessInfo.processInfo.systemUptime
         _ = try await dataCall(timeout: 9, operation: "targets") { proxy, reply in proxy.applyTargets(request, withReply: reply) }
         try requireCurrent(token)
+        accepted = AcceptedTargets(leaseID: lease.id, leaseGeneration: lease.generation, generation: requested,
+            targets: targets, required: required, at: sentAt)
     }
     private func requireCurrent(_ token: UUID) throws {
         guard operationToken == token else { throw ControlError.staleSession }
     }
     func restoreAutomatic() async throws {
         let token = UUID(); operationToken = token
-        lease = nil; generation = nil
+        lease = nil; generation = nil; accepted = nil
         try await requestRestore(token: token)
     }
     private func requestRestore(token: UUID) async throws {
