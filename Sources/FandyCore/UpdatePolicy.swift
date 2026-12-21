@@ -2,8 +2,8 @@ import Foundation
 
 /// Shared with the signed helper. Release verification checks this against Info.plist.
 public enum FandyBuild {
-    public static let version = "0.4.0"
-    public static let identifier = "39"
+    public static let version = "0.5.0"
+    public static let identifier = "56"
 }
 
 public enum UpdateFrequency: String, Codable, Sendable, CaseIterable, Identifiable {

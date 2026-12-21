@@ -87,14 +87,14 @@ struct StatusItemPresentation: Equatable {
         menuGeneration &+= 1
         deferredMenus.removeAll(); populatedMenus.removeAll()
         profileRows.removeAll(); customSpeedRow = nil; timingRow = nil; menu.removeAllItems(); menu.autoenablesItems = false; menu.minimumWidth = MenuLayout.width
-        for profile in model.profiles where profile.showInMenuBar {
+        for profile in model.visibleProfiles where profile.showInMenuBar {
             let row = add(profile.name, to: menu) { [weak model] in model?.select(profile.id) }
             if profile.kind != .system && model.needsHelperAttention { row.image = AppModel.approvalDot() }
             row.isEnabled = model.canActivate(profile)
             profileRows[profile.id] = row; row.state = model.menuSelectionID == profile.id ? .on : .off
             row.toolTip = profile.kind != .system && model.needsHelperAttention ? model.helperSetupMessage : model.activationConditionNote(profile) ?? model.eligibility(profile).reason ?? profile.name
         }
-        menu.addItem(.separator())
+        if !profileRows.isEmpty { menu.addItem(.separator()) }
         if model.automation.preferences.showCustomFanSpeed {
             let speed = submenu("Custom Fan Speed", in: menu)
             customSpeedRow = menu.items.last

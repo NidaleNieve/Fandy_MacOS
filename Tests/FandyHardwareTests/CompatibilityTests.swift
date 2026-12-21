@@ -12,6 +12,8 @@ private final class CompatibilitySMC: SMCStructTransport {
     var packets: [(String, UInt8)] = []
     var failKey: String?
     var failRead: String?
+    var acceptManualAfter = 0.0
+    var delayedFlag = false
     var modeDelays: [String: Double] = [:]
     var pendingModes: [String: (Double, Double)] = [:]
     var blockDirect = false
@@ -66,7 +68,7 @@ private final class CompatibilitySMC: SMCStructTransport {
             output.replaceSubrange(48..<(48 + old.size), with: old.bytes)
         } else if input[42] == 6 {
             if failKey == key { output[40] = 0x82 }
-            else if blockDirect && key.hasSuffix("Md") && input[48] == 1 && values["Ftst"]?.value == 0 { output[40] = 0x82 }
+            else if blockDirect && key.hasSuffix("Md") && input[48] == 1 && (values["Ftst"]?.value == 0 || now < acceptManualAfter) { output[40] = 0x82 }
             else {
                 let value = SMCDecoder.decode(type: old.type, bytes: Array(input[48..<(48 + old.size)]))!
                 put(key, value, old.type, attributes: old.attributes); writes.append((key, value))
@@ -75,6 +77,10 @@ private final class CompatibilitySMC: SMCStructTransport {
                     pendingModes[key] = (now + delay, value)
                 }
                 if key == "Ftst" && value == 1 {
+                    if delayedFlag {
+                        put(key, 0, "ui8 ")
+                        pendingModes[key] = (now + 0.4, 1)
+                    }
                     for id in 0..<Int(values["FNum"]!.value!) { put("F\(id)Md", 0, "ui8 ") }
                 }
             }
@@ -941,4 +947,45 @@ func m3ProIndexedEfficiencyProbeContributesToPeakAndGPUIsMandatory(_ model: Stri
         try fixture.apply { fixture.put("F0Tg", 3500, "flt ", attributes: 212) }
     }
     #expect(fixture.writes.isEmpty)
+}
+
+@Test func delayedM3HandoverRequiresOptInAndCancelsPendingRequest() throws {
+    func run(_ enabled: Bool, cancel: Bool) throws -> CompatibilitySMC {
+        let f = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+        f.blockDirect = true
+        f.delayedFlag = true
+        do {
+            try ReferenceFanTransaction.apply([FanTarget(0, 2500), FanTarget(1, 2600)], interface: f.interface(), transport: f,
+                clock: { f.now }, read: f.read, fans: f.fans, delayedHandover: enabled,
+                check: { if cancel && f.now > 10.1 { throw ControlError.staleSession } }, pause: { f.now += 0.05 })
+        } catch {
+            if enabled && !cancel { throw error }
+            #expect(!f.writes.contains { $0.0.hasSuffix("Tg") })
+        }
+        return f
+    }
+    #expect(try run(false, cancel: false).writes.count == 1)
+    #expect(try run(true, cancel: false).writes.last?.0 == "F1Tg")
+    let interrupted = try run(true, cancel: true)
+    #expect(interrupted.writes.last?.0 == "Ftst" && interrupted.writes.last?.1 == 0)
+}
+
+@Test func m3TemporaryRefusalNeverExtendsAcquisitionBudget() throws {
+    for wait in [1.0, 14.0] {
+        let f = CompatibilitySMC(model: "Mac15,6", chip: "Apple M3 Pro")
+        f.blockDirect = true
+        f.acceptManualAfter = f.now + wait
+        let start = f.now
+        func apply() throws {
+            try ReferenceFanTransaction.apply([FanTarget(0, 2500), FanTarget(1, 2600)], interface: f.interface(), transport: f,
+                clock: { f.now }, read: f.read, fans: f.fans, delayedHandover: true,
+                check: {}, pause: { f.now += 0.05 })
+        }
+        if wait < 7 { try apply(); #expect(f.writes.last?.0 == "F1Tg") }
+        else {
+            #expect(throws: ControlError.staleSession) { try apply() }
+            #expect(!f.writes.contains { $0.0.hasSuffix("Tg") })
+        }
+        #expect(f.now - start <= 7.06)
+    }
 }

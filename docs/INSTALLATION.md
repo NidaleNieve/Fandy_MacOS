@@ -2,7 +2,7 @@
 
 Requires an Apple Silicon MacBook Pro and macOS 15 or later. See [Compatibility](COMPATIBILITY.md).
 
-1. [Download the DMG](https://github.com/NidaleNieve/Fandy_MacOS/releases/latest/download/Fandy-0.4.0-arm64.dmg) and drag **Fandy** into **Applications**.
+1. [Download the DMG](https://github.com/NidaleNieve/Fandy_MacOS/releases/latest/download/Fandy-0.5.0-arm64.dmg) and drag **Fandy** into **Applications**.
 2. Open `/Applications/Fandy.app` and follow setup.
 3. Enable **Fandy** in **System Settings → General → Login Items & Extensions → Background App Activity**.
 4. Click the menu-bar fan icon and choose a profile.

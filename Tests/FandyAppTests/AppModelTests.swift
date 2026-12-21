@@ -38,19 +38,37 @@ import FandyCore
     #expect(!model.unsavedChanges && model.saveError == nil)
     #expect(ProfileStore(url:url).load().profiles.first{$0.id=="school"}?.floor==20)
 }
-@MainActor @Test func customReorderingCannotDisplaceBuiltinsAndReportsBoundaries() async {
+@MainActor @Test func mixedReorderingPersistsAndRejectsInvalidBoundaries() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = AppModel(storeURL: directory.appendingPathComponent("profiles.json"), autoStart: false, simulation: true)
+    let url = directory.appendingPathComponent("profiles.json")
+    let model = AppModel(storeURL: url, autoStart: false, simulation: true)
     model.create(); await model.waitForCollection(); let first = model.editorSelection
-    #expect(!model.canMove(-1)); #expect(!model.canMove(1))
     model.create(); await model.waitForCollection(); let second = model.editorSelection
-    #expect(model.canMove(-1)); model.move(-1); await model.waitForCollection()
-    #expect(model.profiles.suffix(2).map(\.id) == [second, first])
-    #expect(!model.canMove(-1)); #expect(model.canMove(1))
-    model.editorSelection = "gaming"
-    #expect(!model.canMove(-1)); #expect(!model.canMove(1))
-    #expect(model.profiles.prefix(6).map(\.id) == BuiltInProfiles.all.map(\.id))
+    model.automation.preferences.defaultProfileID = first
+    model.automation.periods = [.init(profileID: second, weekday: 3, startMinute: 100, endMinute: 110)]
+    let automation = model.automation
+    let generation = model.machine.generation
+    #expect(!model.moveProfile(first, toGap: -1))
+    #expect(!model.moveProfile(first, toGap: 9))
+    #expect(!model.moveProfile("absent", toGap: 1))
+    #expect(!model.moveProfile(first, toGap: 6))
+    #expect(!model.moveProfile(first, toGap: 7))
+    #expect(model.moveProfile(second, toGap: 1))
+    #expect(!model.moveProfile(first, toGap: 0))
+    await model.waitForCollection()
+    #expect(model.moveProfile(first, toGap: 0))
+    await model.waitForCollection()
+    #expect(model.moveProfile("system", toGap: 8))
+    await model.waitForCollection()
+    let expected = [first, second, "max", "system-plus", "cool-chassis", "gaming", "school", "system"]
+    #expect(model.profiles.map(\.id) == expected)
+    #expect(model.editorSelection == second && model.machine.generation == generation)
+    let saved = ProfileStore(url: url).load()
+    #expect(saved.profiles.map(\.id) == expected && saved.automation == automation && saved.issues.isEmpty)
+    let menu = NSMenu()
+    StatusMenu(model: model, install: false).rebuild(menu)
+    #expect(menu.items.prefix(8).map(\.title) == saved.profiles.map(\.name))
 }
 @MainActor @Test func powerResetPreservesGenerationAndFailedRestorationIsNotSystem() async throws {
     let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

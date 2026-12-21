@@ -214,7 +214,12 @@ import FandyHardware
                 try snapshot.validate(now: ProcessInfo.processInfo.systemUptime, required: required)
                 guard helperGeneration < UInt64.max else { throw ControlError.staleSession }
                 helperGeneration += 1
-                let request = try Wire.encode(LeaseRequest(generation: helperGeneration, required: required))
+                var admission = LeaseRequest(generation: helperGeneration, required: required)
+                if UserDefaults.standard.bool(forKey: "experimentalM3Handover"),
+                   LeaseRequest.supportsHandover(runtimeCapabilities.model), DeviceIdentity.current.chip == "Apple M3 Pro" {
+                    admission.m3Handover = true
+                }
+                let request = try Wire.encode(admission)
                 let data = try await dataCall(operation: "lease") { proxy, reply in proxy.beginLease(request, withReply: reply) }
                 try requireCurrent(token)
                 let received = try Wire.decode(ControlLease.self, from: data)

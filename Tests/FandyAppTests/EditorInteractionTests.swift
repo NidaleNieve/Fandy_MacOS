@@ -285,3 +285,48 @@ import FandyCore
     #expect(model.curveInput == .actuator)
     #expect(model.machine.selected.kind == .system)
 }
+
+private struct ExpandedSensorStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        DisclosureGroup(isExpanded: .constant(true)) {
+            configuration.content
+        } label: {
+            configuration.label
+        }.disclosureGroupStyle(.automatic)
+    }
+}
+
+@MainActor @Test func expandedRawSensorsAlignWithDisclosureLabel() async throws {
+    _ = NSApplication.shared
+    let choices = ["TA0L", "TB0T", "TB1T", "TCHP", "TCMb"].map {
+        MenuSensor(id: "key:" + $0, name: $0 + " · raw temperature", keys: [$0], role: nil, estimate: false)
+    }
+    let content = TemperatureChoices(choices: choices, selected: .constant([]))
+        .disclosureGroupStyle(ExpandedSensorStyle())
+        .padding(16).frame(width: 440).background(Color(nsColor: .windowBackgroundColor))
+    let view = NSHostingView(rootView: content)
+    let window = NSWindow(contentRect: CGRect(origin: .zero, size: view.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+
+    defer { window.close() }
+    view.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(100))
+
+    view.layoutSubtreeIfNeeded()
+    let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: rep)
+    if let folder = ProcessInfo.processInfo.environment["FANDY_EDITOR_CAPTURE"] {
+        try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("raw.png"))
+    }
+    // Below the disclosure label, the checkbox column should start within one indent.
+    let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+    let xRange = Int(16 * scale)..<Int(44 * scale)
+    let yRange = Int(114 * scale)..<Int(222 * scale)
+    let background = try #require(rep.colorAt(x: Int(12 * scale), y: yRange.lowerBound))
+    let occupied = yRange.filter { y in xRange.contains { x in rep.colorAt(x: x, y: y) != background } }
+    #expect(occupied.count > Int(40 * scale))
+    // Keep the space directly below the disclosure arrow clear.
+    let arrowX = Int(20 * scale)
+    #expect(yRange.allSatisfy { rep.colorAt(x: arrowX, y: $0) == background })
+}

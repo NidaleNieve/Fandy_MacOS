@@ -94,7 +94,7 @@ private struct ProfileSidebarPanel: View {
         VStack(spacing: 0) {
             Text("Profiles").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
-            ProfileSidebar(model: model, profiles: model.profiles, selection: model.editorSelection, activeID: model.menuSelectionID, exportProfile: exportProfile)
+            ProfileSidebar(model: model, profiles: model.visibleProfiles, selection: model.editorSelection, activeID: model.menuSelectionID, exportProfile: exportProfile)
             Divider()
             HStack(spacing: 6) {
                 Button { model.create() } label: { Image(systemName: "plus").frame(width: 16, height: 16) }.help("Create profile").accessibilityLabel("Create profile")
@@ -104,18 +104,22 @@ private struct ProfileSidebarPanel: View {
                         Button("Rename…", systemImage: "pencil") { model.requestRename(profile.id) }
                             .disabled(profile.protected).accessibilityIdentifier("profile.rename")
                         Button("Duplicate", systemImage: "square.on.square") { model.duplicate(profile.id) }
-                        if !profile.bundled {
-                            Button("Move Up", systemImage: "arrow.up") { model.move(-1) }.disabled(!model.canMove(-1))
-                            Button("Move Down", systemImage: "arrow.down") { model.move(1) }.disabled(!model.canMove(1))
-                        }
                         Divider()
+                    }
+                    if !model.hiddenProfiles.isEmpty {
+                        Menu("Hidden Profiles") {
+                            ForEach(model.hiddenProfiles) { profile in
+                                Button(profile.name) { model.setBuiltInHidden(profile.id, hidden: false) }
+                            }
+                        }
                     }
                     Button("Import Profiles…", action: importFile)
                     Button("Export Selected Profile…", action: exportFile).disabled(model.edited == nil)
-                    if let profile = model.edited, !profile.protected {
+                    if let profile = model.edited {
                         Divider()
                         if profile.bundled {
-                            Button("Reset to Default") { model.reset() }
+                            if !profile.protected { Button("Reset to Default") { model.reset() } }
+                            Button("Hide", systemImage: "eye.slash") { model.setBuiltInHidden(profile.id, hidden: true) }
                         } else {
                             Button("Remove", systemImage: "trash", role: .destructive) { model.delete(profile.id) }
                         }
@@ -198,6 +202,12 @@ private struct ProfileDetail: View {
                     else { chassisExpanded = true; model.curveInput = input }
                 }
 
+        } else if !model.hiddenProfiles.isEmpty {
+            Menu("Hidden Profiles") {
+                ForEach(model.hiddenProfiles) { profile in
+                    Button(profile.name) { model.setBuiltInHidden(profile.id, hidden: false) }
+                }
+            }.fixedSize().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else { ContentUnavailableView("Select a profile", systemImage: "fan") }
     }
     private func expandUsedSections(_ profile: Profile) {

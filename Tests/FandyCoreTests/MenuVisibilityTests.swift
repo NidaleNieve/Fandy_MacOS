@@ -47,3 +47,23 @@ import Testing
     try machine.updateSelectedName(from: hidden)
     #expect(!machine.selected.showInMenuBar && machine.generation == generation && machine.state == state)
 }
+
+@Test func hiddenBuiltInArchiveCompatibility() throws {
+    var config = AutomationConfiguration()
+    let legacy = try ConfigurationInterchange.encode(.init(profiles: BuiltInProfiles.all, automation: config))
+    #expect(!String(decoding: legacy, as: UTF8.self).contains("hiddenBuiltIns"))
+    #expect(try ConfigurationInterchange.decode(legacy).automation.hiddenBuiltIns.isEmpty)
+    config.hiddenBuiltIns = ["system", "gaming"]
+    let data = try ConfigurationInterchange.encode(.init(profiles: BuiltInProfiles.all, automation: config))
+    #expect(try ConfigurationInterchange.decode(data).automation.hiddenBuiltIns == config.hiddenBuiltIns)
+    var root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var automation = try #require(root["automation"] as? [String: Any])
+    for invalid in [["unknown"], ["system", "system"]] {
+        automation["hiddenBuiltIns"] = invalid
+        root["automation"] = automation
+        let bad = try JSONSerialization.data(withJSONObject: root)
+        #expect(throws: (any Error).self) { try ConfigurationInterchange.decode(bad) }
+    }
+    config.hiddenBuiltIns = ["unknown"]
+    #expect(throws: (any Error).self) { try ConfigurationInterchange.encode(.init(profiles: BuiltInProfiles.all, automation: config)) }
+}

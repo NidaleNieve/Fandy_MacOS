@@ -60,7 +60,7 @@ class ProjectGenerationTests(unittest.TestCase):
             objects = project_objects(root / 'Fandy.xcodeproj/project.pbxproj')
             identifiers = {value['buildSettings']['PRODUCT_BUNDLE_IDENTIFIER'] for value in objects.values()
                            if value['isa'] == 'XCBuildConfiguration' and 'PRODUCT_BUNDLE_IDENTIFIER' in value['buildSettings']}
-            self.assertEqual(identifiers, {'is.dsr.fandy', 'is.dsr.fandy.fan-helper'})
+            self.assertEqual(identifiers, {'is.dsr.fandy', 'is.dsr.fandy.fan-helper', 'is.dsr.fandy.widget'})
             helpers = [value['buildSettings'] for value in objects.values() if value['isa'] == 'XCBuildConfiguration'
                        and value['buildSettings'].get('PRODUCT_BUNDLE_IDENTIFIER') == 'is.dsr.fandy.fan-helper']
             self.assertTrue(all(settings['OTHER_CODE_SIGN_FLAGS'] == '--identifier is.dsr.fandy.fan-helper' for settings in helpers))

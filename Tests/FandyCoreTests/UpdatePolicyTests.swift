@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import FandyCore
 
-@Test func localPreviewAdvancesHelperBuildWithoutChangingDisplayVersion() {
-    #expect(FandyBuild.version == "0.4.0")
-    #expect(FandyBuild.identifier == "39")
+@Test func releaseVersionMatchesAppAndHelper() {
+    #expect(FandyBuild.version == "0.5.0")
+    #expect(FandyBuild.identifier == "56")
 }
 
 @Test func updateFrequencyOffersOnlyIntervalsAndLegacyNeverUsesToggle() throws {

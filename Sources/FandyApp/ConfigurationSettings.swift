@@ -6,6 +6,7 @@ import FandyCore
 
 struct ConfigurationSettings: View {
     @Bindable var model: AppModel
+    @AppStorage("experimentalM3Handover") private var m3Handover = false
     @State private var incoming: Data?
     @State private var importSummary = ""
     @State private var confirming = false
@@ -17,6 +18,12 @@ struct ConfigurationSettings: View {
             }))
             if loginStatus == .requiresApproval { Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() } }
             Toggle("Use 24-hour time", isOn: Binding(get: { model.automation.preferences.use24HourTime }, set: { enabled in model.setPreferences { $0.use24HourTime = enabled } }))
+        }
+        if LeaseRequest.supportsHandover(model.deviceIdentity.model), model.deviceIdentity.chip == "Apple M3 Pro" {
+            Section("Experimental") {
+                Toggle("M3 Pro fan startup", isOn: $m3Handover)
+                    .disabled(model.machine.state != .system)
+            }
         }
         Section("Menu Bar Menu") {
             Toggle("Show activate for/until", isOn: Binding(get: { model.automation.preferences.showActivationTiming }, set: { value in model.setPreferences { $0.showActivationTiming = value } }))
@@ -89,7 +96,9 @@ struct TemperatureChoices: View {
                     if !groups.collapsed.isEmpty {
                         Divider().padding(.vertical, 4)
                         DisclosureGroup("Raw temperature sensors") {
-                            ForEach(groups.collapsed) { choice in row(choice) }
+                            ForEach(groups.collapsed) { choice in
+                                row(choice).padding(.leading, 12).frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     }
                 }.padding(.vertical, 4)

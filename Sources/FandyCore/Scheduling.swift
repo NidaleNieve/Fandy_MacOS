@@ -88,20 +88,34 @@ public struct AppPreferences: Codable, Sendable, Equatable {
     }
 }
 public struct AutomationConfiguration: Codable, Sendable, Equatable {
+    public var hiddenBuiltIns: Set<String> = []
     public var periods: [WeeklyPeriod] = []
     public var pauses: [SchedulePause] = []
     public var preferences = AppPreferences()
     public var activationDefaults: [String: ProfileActivationDefault] = [:]
     public init() {}
-    private enum CodingKeys: String, CodingKey { case periods, pauses, preferences, activationDefaults }
+    private enum CodingKeys: String, CodingKey { case periods, pauses, preferences, activationDefaults, hiddenBuiltIns }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        hiddenBuiltIns = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenBuiltIns) ?? []
+        hiddenBuiltIns.formIntersection(BuiltInProfiles.all.map(\.id))
         periods = try c.decodeIfPresent([WeeklyPeriod].self, forKey: .periods) ?? []
         pauses = try c.decodeIfPresent([SchedulePause].self, forKey: .pauses) ?? []
         preferences = try c.decodeIfPresent(AppPreferences.self, forKey: .preferences) ?? .init()
         activationDefaults = try c.decodeIfPresent([String: ProfileActivationDefault].self, forKey: .activationDefaults) ?? [:]
     }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(periods, forKey: .periods)
+        try c.encode(pauses, forKey: .pauses)
+        try c.encode(preferences, forKey: .preferences)
+        try c.encode(activationDefaults, forKey: .activationDefaults)
+        if !hiddenBuiltIns.isEmpty {
+            try c.encode(hiddenBuiltIns.sorted(), forKey: .hiddenBuiltIns)
+        }
+    }
     public func validate(profileIDs: Set<String>, allowConflicts: Bool = false) throws {
+        guard hiddenBuiltIns.isSubset(of: BuiltInProfiles.all.map(\.id)) else { throw ScheduleError("Unknown hidden profile.") }
         guard periods.count <= 1024, pauses.count <= 256, preferences.menuSensors.count <= 16,
               (1...44_640).contains(preferences.customFanSpeedDurationMinutes),
               Set(periods.map(\.id)).count == periods.count, Set(pauses.map(\.id)).count == pauses.count,

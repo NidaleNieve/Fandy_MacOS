@@ -4,7 +4,7 @@ import FandyCore
 
 /// Native action rows size themselves. Only readouts use a bounded custom view.
 enum MenuLayout {
-    static let width: CGFloat = 224
+    static let width: CGFloat = 188
     static let textWidth: CGFloat = 140
     static let nativeTitleWidth: CGFloat = textWidth
     // AppKit reserves its own state/key-equivalent columns outside custom views.
@@ -91,7 +91,7 @@ struct MenuTemperatureReadout: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(Self.compact(name)).font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.tail).frame(width: 112, alignment: .leading)
+                .lineLimit(1).truncationMode(.tail).frame(width: 92, alignment: .leading)
             Text(Self.temperature(value)).font(.caption.weight(.semibold)).monospacedDigit()
                 .lineLimit(1).frame(width: Self.valueWidth, alignment: .trailing)
         }.help(name + ": " + value).accessibilityElement(children: .ignore)

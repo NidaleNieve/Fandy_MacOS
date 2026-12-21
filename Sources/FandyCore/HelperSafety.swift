@@ -103,7 +103,7 @@ public enum Wire {
         try autoreleasepool {
             guard !data.isEmpty, data.count <= maxBytes,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  Set(object.keys) == T.fields else { throw ControlError.malformedMessage }
+                  (Set(object.keys) == T.fields || (T.self == LeaseRequest.self && Set(object.keys) == T.fields.union(["m3Handover"]))) else { throw ControlError.malformedMessage }
             return try decode(type, from: data)
         }
     }
@@ -117,6 +117,8 @@ public enum Wire {
 }
 public protocol HelperCommand: Decodable { static var fields: Set<String> { get } }
 public struct LeaseRequest: Codable, Sendable, HelperCommand {
+    public var m3Handover: Bool?
+    public static func supportsHandover(_ model: String) -> Bool { ["Mac15,6", "Mac15,7"].contains(model) }
     public static let fields: Set<String> = ["version", "generation", "required"]
     public var version: Int
     public var generation: UInt64

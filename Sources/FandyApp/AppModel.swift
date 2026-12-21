@@ -49,7 +49,14 @@ import ServiceManagement
     var isQuitting: Bool { quitting }
     func clockNow() -> Double { clock() }
     let editorPresentation = EditorPresentationState()
-    var editorSelection = "system-plus"
+    private var selectedEditorID = "system-plus"
+    var editorSelection: String {
+        get {
+            if automation.hiddenBuiltIns.contains(selectedEditorID) { return visibleProfiles.first?.id ?? "" }
+            return selectedEditorID
+        }
+        set { selectedEditorID = newValue }
+    }
     var machine = ControlMachine()
     var snapshot: HardwareSnapshot?
     var issues: [String]
@@ -73,6 +80,9 @@ import ServiceManagement
     var draftError: String?
     var curveInput: CurveInput = .chip
     var hardwareError: String?
+    var widgetProfile: Profile? { machine.state == .fault ? nil : machine.selected }
+    private let desktop = DesktopPublisher()
+    private let publishesDesktop: Bool
     var tickCount = 0
     private(set) var powerTransitionCount: UInt64 = 0
     private let mock = MockBackend()
@@ -115,6 +125,7 @@ import ServiceManagement
     private var terminationReady = false
     var canTerminate: Bool { terminationReady }
     func stop() {
+        if publishesDesktop { desktop.stop() }
         loop?.cancel(); loop = nil
         if let sleepObserver { powerCenter.removeObserver(sleepObserver) }
         if let wakeObserver { powerCenter.removeObserver(wakeObserver) }
@@ -134,6 +145,7 @@ import ServiceManagement
         if let helperRegistrationStatus { self.helperRegistrationStatus = helperRegistrationStatus }
         else if let helperAvailable { self.helperRegistrationStatus = { helperAvailable() ? .enabled : .notRegistered } }
         else { self.helperRegistrationStatus = { HelperManager.service.status } }
+        self.publishesDesktop = autoStart && storeURL == nil
         self.deviceIdentity = deviceIdentity; self.usesRuntimeCapabilities = capabilities == nil
         self.capabilityCache = RuntimeCapabilityCache(identity: deviceIdentity)
         let initialCapabilities = capabilities ?? DeviceRegistry.declaredCapabilities(identity: deviceIdentity)
@@ -153,11 +165,28 @@ import ServiceManagement
         // Start in System before resolving saved preferences.
         if autoStart { Task { [weak self] in self?.start() } }
     }
-    func canMove(_ direction: Int) -> Bool {
-        guard let index = profiles.firstIndex(where: { $0.id == editorSelection }), !profiles[index].bundled else { return false }
-        let next = index + direction
-        return profiles.indices.contains(next) && !profiles[next].bundled
+    var visibleProfiles: [Profile] { profiles.filter { !automation.hiddenBuiltIns.contains($0.id) } }
+    var hiddenProfiles: [Profile] { profiles.filter { automation.hiddenBuiltIns.contains($0.id) } }
+
+    func setBuiltInHidden(_ id: String, hidden: Bool) {
+        guard !savingCollection, !quitting, automation.hiddenBuiltIns.contains(id) != hidden,
+              profiles.contains(where: { $0.id == id && $0.bundled }) else { return }
+        let selected = editorSelection
+        let row = visibleProfiles.firstIndex { $0.id == id } ?? 0
+        registerConfigurationUndo()
+        if hidden {
+            automation.hiddenBuiltIns.insert(id)
+            if selected == id {
+                let remaining = visibleProfiles
+                editorSelection = remaining.isEmpty ? "" : remaining[min(row, remaining.count - 1)].id
+            }
+        } else {
+            automation.hiddenBuiltIns.remove(id)
+            editorSelection = id
+        }
+        scheduleSave()
     }
+
     func eligibility(_ profile: Profile) -> ProfileEligibility {
         ProfileEligibility.evaluate(profile, capabilities: capabilities, helper: helperHealth, snapshot: snapshot,
             now: clock(), helperBlocker: observedControlBlocker?.message)
@@ -181,6 +210,7 @@ import ServiceManagement
     }
     func start() {
         guard loop == nil, !quitting, powerLifecycle == .awake else { return }
+        if publishesDesktop { desktop.start() }
         refreshHelperSetup(); observePower(); configureLogin()
         helperSetupInitializing = !simulation
         loop = Task { [weak self] in
@@ -441,6 +471,9 @@ import ServiceManagement
                 }
                 hardwareError = observedBlocker ?? (reading.fans.isEmpty ? "Fan interface unavailable; temperature monitoring remains available." : nil)
             }
+            if publishesDesktop, desktop.enabled, !simulation, let snapshot, token == lifecycleToken, !quitting {
+                desktop.publish(snapshot, profile: widgetProfile, now: clock())
+            }
             tickCount += 1
             if powerLifecycle == .awake { evaluateApplicationLaunches(); evaluateSchedule() }
             if refreshMenu { sensorMenu.scheduleRefresh(selected: automation.preferences.menuSensors, simulation: simulation, snapshot: snapshot) }
@@ -664,10 +697,24 @@ import ServiceManagement
     func reset() {
         guard let original = BuiltInProfiles.all.first(where: { $0.id == editorSelection }), !original.protected else { return }; update(original)
     }
-    func move(_ direction: Int) {
-        guard canMove(direction), let index = profiles.firstIndex(where: { $0.id == editorSelection }) else { return }
-        var next = profiles; next.swapAt(index, index + direction)
+    func canMoveProfile(_ id: String, toGap gap: Int) -> Bool {
+        let visible = visibleProfiles
+        guard !savingCollection, !quitting, (0...visible.count).contains(gap),
+              let from = visible.firstIndex(where: { $0.id == id }) else { return false }
+        return gap != from && gap != from + 1
+    }
+
+    @discardableResult func moveProfile(_ id: String, toGap gap: Int) -> Bool {
+        var visible = visibleProfiles
+        guard canMoveProfile(id, toGap: gap), let from = visible.firstIndex(where: { $0.id == id }) else { return false }
+        let moved = visible.remove(at: from)
+        visible.insert(moved, at: gap > from ? gap - 1 : gap)
+        // Hidden profiles keep their slots so restoring one doesn't disturb the visible order.
+        var next = profiles
+        let slots = profiles.indices.filter { !automation.hiddenBuiltIns.contains(profiles[$0].id) }
+        for (slot, profile) in zip(slots, visible) { next[slot] = profile }
         commitCollection(next, selection: editorSelection)
+        return true
     }
     func importProfiles(_ data: Data) {
         do {

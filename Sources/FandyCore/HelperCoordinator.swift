@@ -182,6 +182,7 @@ public final class HelperCoordinator: @unchecked Sendable {
         guard qualified, capabilities.permits(required: request.required) else { throw ControlError.hardwareUnqualified }
         try requireExclusive()
         guard request.version == Wire.version, request.required.count <= SensorRole.allCases.count else { throw ControlError.malformedMessage }
+        guard safety.lease == nil else { throw ControlError.staleSession }
         let snapshot = try acquire()
         guard snapshot.appleOwnershipObserved else { throw ControlError.restorationUnverified }
         try validateAdmission(required: request.required, fans: snapshot.fans)
@@ -199,6 +200,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             }
         }
         let lease = try safety.begin(owner: owner, generation: request.generation, required: request.required, snapshot: snapshot, now: clock(), qualification: qualifying)
+        io.setDelayedHandover(request.m3Handover == true && LeaseRequest.supportsHandover(capabilities.model))
         leaseFans = snapshot.fans
         return lease
     }
@@ -207,6 +209,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             try requireExclusive()
             guard qualified, request.version == Wire.version,
                   samples.contains(where: { $0.id == request.snapshotID && clock() - $0.sampledAt <= 3 }) else { throw ControlError.malformedMessage }
+            guard safety.lease?.owner == owner else { throw ControlError.staleSession }
             let observationStarted = clock()
             let snapshot = try acquire()
             let alreadyHoldingTargets = !targets.isEmpty

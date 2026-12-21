@@ -18,7 +18,8 @@ def preserve_local_signing(name,kind,previous):
  if not defaults.exists():
   defaults.write_text('CODE_SIGN_STYLE = Automatic\nCODE_SIGN_IDENTITY = Apple Development\n#include? "Signing.local.xcconfig"\n')
  filename=f'{name}.{kind}.xcconfig'
- (folder/filename).write_text(f'#include "../Signing.xcconfig"\n#include? "{name}.{kind}.local.xcconfig"\n')
+ rights=f'CODE_SIGN_ENTITLEMENTS = Config/{name}.entitlements\n' if name in {'Fandy','FandyWidget'} else ''
+ (folder/filename).write_text(rights+f'#include "../Signing.xcconfig"\n#include? "{name}.{kind}.local.xcconfig"\n')
  selected={key:val for key,val in previous.items() if key.split('[')[0] in signing_keys}
  if selected:
   private=folder/f'{name}.{kind}.local.xcconfig'
@@ -57,7 +58,8 @@ licenses=add('licenses','PBXFileReference',lastKnownFileType='folder',path='docs
 info=add('app-plist','PBXFileReference',lastKnownFileType='text.plist.xml',path='Config/App-Info.plist',sourceTree='<group>')
 appProduct=add('app-product','PBXFileReference',explicitFileType='wrapper.application',path='Fandy.app',sourceTree='BUILT_PRODUCTS_DIR')
 helperProduct=add('helper-product','PBXFileReference',explicitFileType='compiled.mach-o.executable',path='FandyFanHelper',sourceTree='BUILT_PRODUCTS_DIR')
-products=add('products','PBXGroup',children=[appProduct,helperProduct],name='Products',sourceTree='<group>')
+widgetProduct=add('widget-product','PBXFileReference',explicitFileType='wrapper.app-extension',path='FandyWidget.appex',sourceTree='BUILT_PRODUCTS_DIR')
+products=add('products','PBXGroup',children=[appProduct,helperProduct,widgetProduct],name='Products',sourceTree='<group>')
 main=add('main-group','PBXGroup',children=list(files.values())+[plist,previousplist,currentplist,info,notices,projectLicense,licenses,products],sourceTree='<group>')
 package=add('package','XCLocalSwiftPackageReference',relativePath='.')
 sparkle=add('sparkle-package','XCRemoteSwiftPackageReference',repositoryURL='https://github.com/sparkle-project/Sparkle',requirement={'kind':'exactVersion','version':'2.10.0'})
@@ -67,14 +69,22 @@ def configs(name,extra):
  refs=[]
  for kind in ['Debug','Release']:
   settings={**common,**extra,'SWIFT_OPTIMIZATION_LEVEL':'-Onone' if kind=='Debug' else '-O','DEBUG_INFORMATION_FORMAT':'dwarf' if kind=='Debug' else 'dwarf-with-dsym','SWIFT_ACTIVE_COMPILATION_CONDITIONS':'DEBUG' if kind=='Debug' else ''}
-  previous=previous_objects.get(uid(name+'-'+kind),{}).get('buildSettings',{})
+  previous=dict(previous_objects.get(uid(name+'-'+kind),{}).get('buildSettings',{}))
+  if previous.get('CODE_SIGN_ENTITLEMENTS')==f'Config/{name}.entitlements': previous.pop('CODE_SIGN_ENTITLEMENTS')
   signing=preserve_local_signing(name,kind,previous)
   reference=add('signing-'+name+'-'+kind,'PBXFileReference',lastKnownFileType='text.xcconfig',path=signing,sourceTree='<group>')
   objects[main]['children'].append(reference)
   refs.append(add(name+'-'+kind,'XCBuildConfiguration',buildSettings=settings,baseConfigurationReference=reference,name=kind))
  return add(name+'-configs','XCConfigurationList',buildConfigurations=refs,defaultConfigurationIsVisible=0,defaultConfigurationName='Debug')
 projectConfigs=configs('project',{})
-targets=[]
+widgetID=uid('widget-target')
+widgetSources=[add('widget-'+rel,'PBXBuildFile',fileRef=ref) for rel,ref in files.items() if rel.startswith('Sources/FandyWidget/') or rel=='Sources/FandyCore/DesktopReading.swift']
+widgetPhase=add('widget-sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=widgetSources,runOnlyForDeploymentPostprocessing=0)
+widgetConfig=configs('FandyWidget',{'PRODUCT_NAME':'FandyWidget','PRODUCT_BUNDLE_IDENTIFIER':'is.dsr.fandy.widget',
+ 'SKIP_INSTALL':'YES','APPLICATION_EXTENSION_API_ONLY':'YES','ENABLE_APP_SANDBOX':'YES','INFOPLIST_FILE':'Config/Widget-Info.plist',
+ 'GENERATE_INFOPLIST_FILE':'NO'})
+add('widget-target','PBXNativeTarget',buildConfigurationList=widgetConfig,buildPhases=[widgetPhase],buildRules=[],dependencies=[],name='FandyWidget',packageProductDependencies=[],productName='FandyWidget',productReference=widgetProduct,productType='com.apple.product-type.app-extension')
+targets=[widgetID]
 for name,folder,product,ptype,bundle in [('Fandy','FandyApp',appProduct,'com.apple.product-type.application','is.dsr.fandy'),('FandyFanHelper','FandyHelper',helperProduct,'com.apple.product-type.tool','is.dsr.fandy.fan-helper')]:
  targetID=uid('app-target' if folder=='FandyApp' else 'helper-target')
  sourceBuild=[add('build-'+rel,'PBXBuildFile',fileRef=ref) for rel,ref in files.items() if rel.startswith('Sources/'+folder+'/')]
@@ -103,6 +113,10 @@ for name,folder,product,ptype,bundle in [('Fandy','FandyApp',appProduct,'com.app
       runOnlyForDeploymentPostprocessing=0))
   proxy=add('helper-proxy','PBXContainerItemProxy',containerPortal=projectID,proxyType=1,remoteGlobalIDString=helperID,remoteInfo='FandyFanHelper')
   dependencies=[add('helper-dependency','PBXTargetDependency',target=helperID,targetProxy=proxy)]
+  widgetProxy=add('widget-proxy','PBXContainerItemProxy',containerPortal=projectID,proxyType=1,remoteGlobalIDString=widgetID,remoteInfo='FandyWidget')
+  dependencies.append(add('widget-dependency','PBXTargetDependency',target=widgetID,targetProxy=widgetProxy))
+  widgetEmbed=add('widget-embed','PBXBuildFile',fileRef=widgetProduct,settings={'ATTRIBUTES':['RemoveHeadersOnCopy']})
+  phases.append(add('copy-widget','PBXCopyFilesBuildPhase',buildActionMask=2147483647,dstPath='',dstSubfolderSpec=13,files=[widgetEmbed],name='Embed App Extensions',runOnlyForDeploymentPostprocessing=0))
   embed=add('helper-embed','PBXBuildFile',fileRef=helperProduct,settings={'ATTRIBUTES':['CodeSignOnCopy']})
   plistbuild=add('plist-build','PBXBuildFile',fileRef=plist)
   currentplistbuild=add('release-plist-build','PBXBuildFile',fileRef=currentplist)
