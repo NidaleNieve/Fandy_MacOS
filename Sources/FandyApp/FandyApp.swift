@@ -74,7 +74,7 @@ enum FandyApp {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
         }
-        model.updates = UpdateController(model: model)
+        // This isolated tester build must never install an arm64 release.
         let shortcuts = GlobalShortcuts(); self.shortcuts = shortcuts
         shortcuts.invoke = { [weak self, weak model] action in
             if action == "menu" { self?.menu?.toggle() } else { model?.toggleProfile(action) }

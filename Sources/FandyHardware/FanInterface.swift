@@ -55,6 +55,10 @@ public struct FanInterface: Sendable {
         } catch {
             throw error
         }
+        if identity.family == .intel {
+            guard ids.count == 2, !protectedMode else { throw HardwareError.invalidMetadata }
+            forceTest = false
+        }
         guard forceTest || !protectedMode else { throw HardwareError.invalidMetadata }
         return Self(fanIDs: ids, modeKeys: keys, targetFormats: formats, forceTestAvailable: forceTest, locallyTested: local, targetFailure: targetFailure)
     }

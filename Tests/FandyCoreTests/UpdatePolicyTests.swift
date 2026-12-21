@@ -4,7 +4,7 @@ import Testing
 
 @Test func localPreviewAdvancesHelperBuildWithoutChangingDisplayVersion() {
     #expect(FandyBuild.version == "0.4.0")
-    #expect(FandyBuild.identifier == "39")
+    #expect(FandyBuild.identifier == "53")
 }
 
 @Test func updateFrequencyOffersOnlyIntervalsAndLegacyNeverUsesToggle() throws {

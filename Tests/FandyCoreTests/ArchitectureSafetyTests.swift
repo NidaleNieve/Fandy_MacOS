@@ -245,3 +245,102 @@ private func delayedCoordinator(_ spy: FanSpy, stage: HardwareStage = .qualified
     #expect(result.fault != nil && helper.leaseOwner == nil)
     #expect(io.validatedInventories.isEmpty && helper.lastRestoration?.verified == true)
 }
+
+@Test func intelLeaseNeedsConsentAndRejectsCurveTargets() throws {
+    var request = LeaseRequest(generation: 1, required: [])
+    #expect(!request.permitsIntelTrial)
+    request.intelConsent = true
+    #expect(try Wire.decodeCommand(LeaseRequest.self, from: Wire.encode(request)).permitsIntelTrial)
+    request.required = [.cpuPeak]
+    #expect(!request.permitsIntelTrial)
+}
+
+@Test func intelCoordinatorRequiresExplicitMaxAndExpiresEvenWithRenewals() throws {
+    let spy = FanSpy()
+    let caps = HardwareCapabilities(model: "MacBookPro16,2", stage: .maximumControl,
+        sensors: qualifiedCapabilities().sensors, topology: .verified, automaticRestoration: .verified, manualTransaction: .verified)
+    let c = HelperCoordinator(io: spy, capabilities: caps, read: { spy.snapshot() }, clock: { spy.now })
+    #expect(c.startup())
+    for _ in 0..<5 { _ = c.status() }
+    let owner = UUID()
+    var request = LeaseRequest(generation: 1, required: [])
+    #expect(throws: ControlError.hardwareUnqualified) { try c.begin(request, owner: owner) }
+    request.intelConsent = true
+    let lease = try c.begin(request, owner: owner)
+    #expect(lease.expiresAt == spy.now + 15)
+    let sample = try #require(c.status().snapshot)
+    let low = sample.fans.map { FanTarget($0.id, $0.minimumRPM) }
+    #expect(throws: ControlError.invalidFan) {
+        try c.apply(TargetRequest(leaseID: lease.id, generation: 1, snapshotID: sample.id, targets: low), owner: owner)
+    }
+    #expect(c.status().automaticVerified)
+}
+
+@Test func intelMaxReturnsToSystemOnSensorFaultOrAbsoluteDeadline() throws {
+    for failure in [true, false] {
+        let spy = FanSpy()
+        let caps = HardwareCapabilities(model: "MacBookPro16,2", stage: .maximumControl,
+            sensors: qualifiedCapabilities().sensors, topology: .verified, automaticRestoration: .verified, manualTransaction: .verified)
+        let c = HelperCoordinator(io: spy, capabilities: caps, read: { spy.snapshot() }, clock: { spy.now })
+        #expect(c.startup())
+        for _ in 0..<5 { _ = c.status() }
+        let owner = UUID()
+        var request = LeaseRequest(generation: 1, required: [])
+        request.intelConsent = true
+        let lease = try c.begin(request, owner: owner)
+        for second in 0..<10 {
+            let snapshot = try #require(c.status().snapshot)
+            let max = snapshot.fans.map { FanTarget($0.id, $0.maximumRPM) }
+            try c.apply(TargetRequest(leaseID: lease.id, generation: 1, snapshotID: snapshot.id, targets: max), owner: owner)
+            #expect(spy.fans.allSatisfy { $0.mode == .manual })
+            spy.now += 1
+            if failure && second == 1 { spy.invalid = true; break }
+        }
+        if !failure { spy.now = try #require(lease.expiresAt) }
+        c.watchdog()
+        #expect(c.leaseOwner == nil && spy.fans.allSatisfy { $0.mode.isAutomatic })
+    }
+}
+
+@Test func intelProfileConsentIsSeparateAndKeepsAllInputsUnderWatchdog() throws {
+    for fault in ["chassis", "heat", "timeout", "sleep", "disconnect"] {
+        let spy = FanSpy()
+        let caps = HardwareCapabilities(model: "MacBookPro16,2", stage: .qualifiedControl,
+            sensors: qualifiedCapabilities().sensors, topology: .verified, automaticRestoration: .verified, manualTransaction: .verified)
+        var missing = false
+        let c = HelperCoordinator(io: spy, capabilities: caps, read: {
+            var snapshot = spy.snapshot()
+            if missing { snapshot.sensors.removeAll { $0.role == .trackpad } }
+            return snapshot
+        }, clock: { spy.now })
+        #expect(c.startup())
+        for _ in 0..<5 { _ = c.status() }
+        let owner = UUID()
+        var request = LeaseRequest(generation: 1, required: [.cpuPeak, .gpuPeak, .trackpad])
+        #expect(throws: ControlError.hardwareUnqualified) { try c.begin(request, owner: owner) }
+        request.intelConsent = true
+        #expect(throws: ControlError.hardwareUnqualified) { try c.begin(request, owner: owner) }
+        request.intelProfileConsent = true
+        #expect(throws: ControlError.malformedMessage) { try Wire.decodeCommand(LeaseRequest.self, from: Wire.encode(request)) }
+        #expect(throws: ControlError.hardwareUnqualified) { try c.begin(request, owner: owner) }
+        request.intelConsent = nil
+        let wire = try Wire.decodeCommand(LeaseRequest.self, from: Wire.encode(request))
+        let lease = try c.begin(wire, owner: owner)
+        for second in 0..<18 {
+            let sample = try #require(c.status().snapshot)
+            let targets = sample.fans.map { FanTarget($0.id, 3200 + Double(second * 25)) }
+            try c.apply(TargetRequest(leaseID: lease.id, generation: 1, snapshotID: sample.id, targets: targets), owner: owner)
+            #expect(spy.fans.allSatisfy { $0.mode == .manual && $0.targetRPM == targets[0].rpm })
+            spy.now += 1
+        }
+        switch fault {
+        case "chassis": missing = true
+        case "heat": spy.hot = true
+        case "sleep": c.systemWillSleep()
+        case "disconnect": c.disconnected(owner: owner)
+        default: spy.now += 10
+        }
+        c.watchdog()
+        #expect(c.leaseOwner == nil && spy.fans.allSatisfy { $0.mode.isAutomatic })
+    }
+}

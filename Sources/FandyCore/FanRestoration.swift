@@ -14,6 +14,7 @@ public protocol FanHardwareIO: Sendable {
     func normalizedTargets(_ targets: [FanTarget], fans: [Fan]) throws -> [FanTarget]
     func finishAutomaticRestoration() throws
     func acceptsAutomatic(_ mode: FanMode) -> Bool
+    func setIntelTrialAuthorized(_ enabled: Bool)
     func setControlRequirements(_ required: Set<SensorRole>)
 }
 public extension FanHardwareIO {
@@ -27,6 +28,7 @@ public extension FanHardwareIO {
     func verifiedAutomaticMode(fanID: Int) throws -> FanMode { try readMode(fanID: fanID) }
     func restorationNeedsWrite(fanID: Int, mode: FanMode) -> Bool { true }
     func acceptsAutomatic(_ mode: FanMode) -> Bool { mode == .automatic }
+    func setIntelTrialAuthorized(_ enabled: Bool) {}
     func setControlRequirements(_ required: Set<SensorRole>) {}
 }
 public enum FanRestoration {

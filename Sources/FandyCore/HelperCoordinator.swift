@@ -17,6 +17,11 @@ public final class HelperCoordinator: @unchecked Sendable {
     private var admissionHistory: [(reading: HardwareSnapshot, at: Double)] = []
     private var targets: [FanTarget] = []
     private var lastRequestedTargets: [FanTarget] = []
+    private var intelTrial: Bool { capabilities.model == "MacBookPro16,2" }
+    private var controlInputs: Set<SensorRole> {
+        if intelTrial, let lease = safety.lease { return capabilities.chipPolicy.required.union(lease.required) }
+        return safety.lease?.required ?? []
+    }
     private var leaseFans: [Fan] = []
     private var qualificationFloors: [Int: Double] = [:]
     private var targetsStartedAt: Double?
@@ -67,6 +72,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             restoration = try FanRestoration.report(using: io)
             if let report = restoration, let data = try? JSONEncoder().encode(report), let text = String(data: data, encoding: .utf8) { event("Restoration report: " + text) }
             guard restoration?.verified == true else { throw ControlError.restorationUnverified }
+            if intelTrial { io.setIntelTrialAuthorized(false) }
             safety.restorationFinished(true); fault = nil; event("Automatic fan ownership verified"); return true
         }
         catch { safety.restorationFinished(false); fault = error.localizedDescription; event("Automatic restoration unverified: \(error.localizedDescription)"); return false }
@@ -92,14 +98,14 @@ public final class HelperCoordinator: @unchecked Sendable {
     }
     private func recordHealthy(_ snapshot: HardwareSnapshot) throws {
         samples.append(snapshot); samples = Array(samples.filter { clock() - $0.sampledAt <= 3 }.suffix(32))
-        try snapshot.validate(now: clock(), required: safety.lease?.required ?? [])
-        if capabilities.stage == .curveQualification, safety.lease?.required.isEmpty == false {
+        try snapshot.validate(now: clock(), required: controlInputs)
+        if (intelTrial && safety.lease != nil) || (capabilities.stage == .curveQualification && safety.lease?.required.isEmpty == false) {
             guard try capabilities.chipPolicy.temperature(in: snapshot, now: clock()) < MeasurementSafety.ceilingC else { throw ControlError.thermalPressure }
         }
         if safety.lease != nil {
             guard snapshot.fans.count == leaseFans.count, snapshot.fans.allSatisfy({ fan in leaseFans.contains { $0.id == fan.id && $0.minimumRPM == fan.minimumRPM && $0.maximumRPM == fan.maximumRPM } }) else { throw ControlError.invalidFan }
         }
-        try freshness.check(snapshot, required: safety.lease?.required ?? [], now: clock())
+        try freshness.check(snapshot, required: controlInputs, now: clock())
         if safety.lease == nil && !snapshot.appleOwnershipObserved {
             admissionHistory = []
             return
@@ -135,7 +141,7 @@ public final class HelperCoordinator: @unchecked Sendable {
                clock() >= recent.sampledAt, clock() - recent.sampledAt <= 0.25 {
                 snapshot = recent
                 try snapshot.validateFans(now: clock())
-                if safety.lease != nil { try snapshot.validate(now: clock(), required: safety.lease?.required ?? []) }
+                if safety.lease != nil { try snapshot.validate(now: clock(), required: controlInputs) }
             } else if safety.lease == nil {
                 snapshot = try read()
                 observedSnapshot = snapshot
@@ -179,12 +185,27 @@ public final class HelperCoordinator: @unchecked Sendable {
     }
     public func begin(_ request: LeaseRequest, owner: UUID) throws -> ControlLease {
         guard !powerSuspended else { throw ControlError.helperUnavailable }
+        if intelTrial {
+            let trial = request.permitsIntelTrial && [.maximumControl, .qualifiedControl].contains(capabilities.stage)
+            let profiles = request.permitsIntelProfiles && capabilities.stage == .qualifiedControl
+            guard trial || profiles else { throw ControlError.hardwareUnqualified }
+        } else if request.intelConsent != nil || request.intelProfileConsent != nil {
+            throw ControlError.hardwareUnqualified
+        }
+        guard safety.lease == nil else { throw ControlError.staleSession }
         guard qualified, capabilities.permits(required: request.required) else { throw ControlError.hardwareUnqualified }
         try requireExclusive()
         guard request.version == Wire.version, request.required.count <= SensorRole.allCases.count else { throw ControlError.malformedMessage }
         let snapshot = try acquire()
         guard snapshot.appleOwnershipObserved else { throw ControlError.restorationUnverified }
-        try validateAdmission(required: request.required, fans: snapshot.fans)
+        let inputs = intelTrial ? capabilities.chipPolicy.required.union(request.required) : request.required
+        try validateAdmission(required: inputs, fans: snapshot.fans)
+        if intelTrial {
+            guard inputs.isSubset(of: capabilities.verifiedRoles),
+                  try capabilities.chipPolicy.temperature(in: snapshot, now: clock()) < MeasurementSafety.ceilingC else {
+                throw ControlError.hardwareUnqualified
+            }
+        }
         targets = []; lastRequestedTargets = []
         let qualifying = capabilities.stage == .curveQualification && !request.required.isEmpty
         if qualifying {
@@ -198,7 +219,8 @@ public final class HelperCoordinator: @unchecked Sendable {
                 qualificationFloors[fan.id] = minimum
             }
         }
-        let lease = try safety.begin(owner: owner, generation: request.generation, required: request.required, snapshot: snapshot, now: clock(), qualification: qualifying)
+        let lease = try safety.begin(owner: owner, generation: request.generation, required: request.required, snapshot: snapshot, now: clock(), qualification: qualifying || (intelTrial && request.permitsIntelTrial))
+        if intelTrial { io.setIntelTrialAuthorized(true) }
         leaseFans = snapshot.fans
         return lease
     }
@@ -207,6 +229,7 @@ public final class HelperCoordinator: @unchecked Sendable {
             try requireExclusive()
             guard qualified, request.version == Wire.version,
                   samples.contains(where: { $0.id == request.snapshotID && clock() - $0.sampledAt <= 3 }) else { throw ControlError.malformedMessage }
+            guard safety.lease?.owner == owner else { throw ControlError.staleSession }
             let observationStarted = clock()
             let snapshot = try acquire()
             let alreadyHoldingTargets = !targets.isEmpty
@@ -232,7 +255,7 @@ public final class HelperCoordinator: @unchecked Sendable {
                 guard deadline - clock() >= 2 else { throw ControlError.staleSession }
             }
             try safety.requireLiveLease(at: clock())
-            io.setControlRequirements(safety.lease?.required ?? [])
+            io.setControlRequirements(controlInputs)
             try FanRestoration.apply(validated, using: io, expectedFans: snapshot.fans)
             try safety.requireLiveLease(at: clock())
             let completed = try acquire() // Required sensors and bounds must still be healthy after I/O.

@@ -6,6 +6,8 @@ import FandyCore
 
 struct ConfigurationSettings: View {
     @Bindable var model: AppModel
+    @State private var confirmIntel = false
+    @State private var confirmProfiles = false
     @State private var incoming: Data?
     @State private var importSummary = ""
     @State private var confirming = false
@@ -17,6 +19,30 @@ struct ConfigurationSettings: View {
             }))
             if loginStatus == .requiresApproval { Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() } }
             Toggle("Use 24-hour time", isOn: Binding(get: { model.automation.preferences.use24HourTime }, set: { enabled in model.setPreferences { $0.use24HourTime = enabled } }))
+        }
+        if model.deviceIdentity.family == .intel && model.deviceIdentity.supportedNotebook && !model.simulation {
+            Section("Experimental") {
+                Toggle("Intel Max test", isOn: Binding(get: { model.intelTesting }, set: { enable in
+                    if enable { confirmIntel = true } else { model.setIntelTesting(false) }
+                }))
+                .disabled(model.intelSession.enabled || (!model.intelTesting && (model.machine.state != .system || model.helperHealth != .controlReady)))
+                .alert("Test Intel fan control?", isPresented: $confirmIntel) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Run Test", role: .destructive) { model.setIntelTesting(true) }
+                } message: {
+                    Text("Fan control is unverified on this Mac and may affect cooling. Both fans will request Max for up to 10 seconds, then return to System. Stay at your Mac.")
+                }
+                Toggle("Intel fan profiles", isOn: Binding(get: { model.intelSession.enabled }, set: { enable in
+                    if enable { confirmProfiles = true } else { model.setIntelProfiles(false) }
+                }))
+                .disabled(!model.intelSession.enabled && !model.canEnableIntelProfiles)
+                .alert("Enable Intel fan profiles?", isPresented: $confirmProfiles) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Enable Profiles", role: .destructive) { model.setIntelProfiles(true) }
+                } message: {
+                    Text("Only continue if both fans responded to Max and returned to System. Intel curves are unverified and may affect cooling. Schedules can activate profiles. Stay at your Mac.")
+                }
+            }
         }
         Section("Menu Bar Menu") {
             Toggle("Show activate for/until", isOn: Binding(get: { model.automation.preferences.showActivationTiming }, set: { value in model.setPreferences { $0.showActivationTiming = value } }))

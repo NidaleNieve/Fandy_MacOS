@@ -214,9 +214,12 @@ final class AppleFanHardware: FanHardwareIO, @unchecked Sendable {
         guard let key = interface?.modeKeys[id] else { throw ControlError.invalidFan }
         return key
     }
+    private var intelAuthorized = false
+    func setIntelTrialAuthorized(_ enabled: Bool) { intelAuthorized = enabled }
     func transact(_ input: [UInt8]) throws -> SMCStructResponse {
         guard geteuid() == 0, interface != nil,
               input.count == 80 else { throw ControlError.unauthorized }
+        guard device.identity.appleSilicon || intelAuthorized else { throw ControlError.unauthorized }
         return try reader.transact(input)
     }
 }

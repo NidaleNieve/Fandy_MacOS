@@ -5,6 +5,19 @@ import FandyHardware
 import os
 import ServiceManagement
 
+struct IntelProfileSession {
+    private(set) var testCompleted = false
+    private(set) var enabled = false
+
+    mutating func finishTest(active: Bool) { testCompleted = active }
+    mutating func enable(automatic: Bool) -> Bool {
+        guard testCompleted && automatic else { return false }
+        enabled = true
+        return true
+    }
+    mutating func reset() { self = Self() }
+}
+
 @MainActor @Observable final class AppModel {
     var updates: UpdateController?
     private(set) var preparingUpdate = false
@@ -162,7 +175,58 @@ import ServiceManagement
         ProfileEligibility.evaluate(profile, capabilities: capabilities, helper: helperHealth, snapshot: snapshot,
             now: clock(), helperBlocker: observedControlBlocker?.message)
     }
+    private(set) var intelSession = IntelProfileSession()
+    var canEnableIntelProfiles: Bool {
+        !simulation && deviceIdentity.family == .intel && deviceIdentity.supportedNotebook &&
+        !intelTesting && intelSession.testCompleted && capabilities.stage == .qualifiedControl &&
+        machine.state == .system && helperHealth == .controlReady && snapshot?.appleOwnershipObserved == true
+    }
+
+    func setIntelProfiles(_ enabled: Bool) {
+        guard let native = client as? FanXPCClient else { return }
+        if enabled {
+            let ready = canEnableIntelProfiles
+            guard ready, intelSession.enable(automatic: ready) else { return }
+            native.intelProfilesEnabled = true
+        } else {
+            native.intelProfilesEnabled = false
+            intelSession.reset()
+            if machine.selected.kind != .system { select("system") }
+        }
+    }
+
+    private(set) var intelTesting = false
+    private var trialTimeout: Task<Void, Never>?
+    func setIntelTesting(_ enabled: Bool) {
+        guard !simulation, deviceIdentity.family == .intel, deviceIdentity.supportedNotebook,
+              let native = client as? FanXPCClient else { return }
+        if enabled {
+            guard machine.state == .system, !intelTesting, !intelSession.enabled, capabilities.canControl,
+                  helperHealth == .controlReady else { return }
+            intelSession.reset()
+            intelTesting = true
+            native.intelTrialArmed = true
+            select("max", manual: false)
+            guard machine.selected.kind == .maximum else {
+                intelTesting = false; native.intelTrialArmed = false; return
+            }
+            trialTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                guard let self, self.intelTesting else { return }
+                self.intelSession.finishTest(active: self.machine.state == .customActive && self.machine.selected.kind == .maximum)
+                self.setIntelTesting(false)
+            }
+        } else {
+            trialTimeout?.cancel(); trialTimeout = nil
+            native.intelTrialArmed = false
+            intelTesting = false
+            if machine.selected.kind != .system { select("system") }
+        }
+    }
     func canActivate(_ profile: Profile) -> Bool {
+        if !simulation && !deviceIdentity.appleSilicon && profile.kind != .system {
+            guard intelSession.enabled || (intelTesting && profile.kind == .maximum) else { return false }
+        }
         if preparingUpdate || refreshingHelper || (powerLifecycle != .awake && profile.kind != .system) { return false }
         if profile.kind != .system && (helperSetupInitializing || needsHelperSetup || (!simulation && helperInstallationIssue != nil)) { return false }
         if simulation || profile.kind == .system { return true }
@@ -311,6 +375,10 @@ import ServiceManagement
     func select(_ id: String, manual: Bool = true) {
         if !simulation { refreshHelperSetup() }
         guard let profile = activationProfile(id) else { return }
+        if intelTesting && profile.kind == .system {
+            (client as? FanXPCClient)?.intelTrialArmed = false
+            trialTimeout?.cancel(); trialTimeout = nil; intelTesting = false
+        }
         if !simulation && profile.kind != .system && needsHelperSetup { return }
         if !canActivate(profile) { hardwareError = eligibility(profile).reason; return }
         if manual && profile == machine.selected && (machine.state == .customActive || machine.state == .initializingCustom) { applyActivationDefault(profile); return }
@@ -718,6 +786,8 @@ import ServiceManagement
     }
     func setSimulation(_ enabled: Bool) {
         guard enabled != requestedSimulation, !quitting else { return }
+        if intelTesting { setIntelTesting(false) }
+        if intelSession.testCompleted { setIntelProfiles(false) }
         clearActivation(); blockedScheduleID = nil
         requestedSimulation = enabled; lifecycleToken = UUID(); let token = lifecycleToken
         Task {
@@ -738,6 +808,8 @@ import ServiceManagement
     }
     func systemWillSleep() async {
         guard powerLifecycle == .awake || powerLifecycle == .resuming else { return }
+        if intelTesting { setIntelTesting(false) }
+        if intelSession.testCompleted { setIntelProfiles(false) }
         if powerLifecycle == .awake { sleepResumeProfileID = machine.selected.id; sleepWasScheduled = scheduledPeriodID != nil; sleepHadManualIntent = manualIntent != nil; sleepResumeBlocked = machine.fault != nil || (defaultResumeBlocked && machine.selected.kind == .system) }
         powerLifecycle = .suspending; powerTransitionCount &+= 1
         diagnostics?.flush()
@@ -806,6 +878,8 @@ import ServiceManagement
     }
     // Reset hook for diagnostics; native notifications use the async sleep/wake methods.
     func powerTransition() {
+        if intelTesting { setIntelTesting(false) }
+        if intelSession.testCompleted { setIntelProfiles(false) }
         observedApplicationInstances = nil; pendingApplicationLaunches.removeAll()
         defaultResumeBlocked = true
         clearActivation(); blockedScheduleID = nil

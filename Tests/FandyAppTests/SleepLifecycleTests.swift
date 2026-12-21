@@ -39,7 +39,8 @@ import FandyCore
     model.stop()
 }
 private final class WakeClock: @unchecked Sendable {
-    private let lock = NSLock(); private var value = Date(timeIntervalSince1970: 1_000)
+    private let lock = NSLock(); private var value: Date
+    init(start: Date = Date(timeIntervalSince1970: 1_000)) { value = start }
     func date() -> Date { lock.lock(); defer { lock.unlock() }; return value }
     func advance(_ seconds: Double) { lock.lock(); value = value.addingTimeInterval(seconds); lock.unlock() }
 }
@@ -60,7 +61,10 @@ private final class WakeClock: @unchecked Sendable {
 @MainActor @Test func scheduleIsReevaluatedOnWakeAndFinishedPeriodReturnsBackground() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let clock = WakeClock()
+    // The weekly period uses local time. Start on Thursday at 00:16:40 in the test machine's zone.
+    let start = try #require(Calendar(identifier: .gregorian).date(from:
+        DateComponents(year: 2026, month: 1, day: 8, hour: 0, minute: 16, second: 40)))
+    let clock = WakeClock(start: start)
     let model = AppModel(storeURL: dir.appendingPathComponent("profiles.json"), autoStart: false, simulation: true, wallClock: { clock.date() })
     model.select("cool-chassis"); for _ in 0..<7 { await model.tick() }
     model.automation.periods = [WeeklyPeriod(profileID: "school", weekday: 4, startMinute: 20, endMinute: 40)]

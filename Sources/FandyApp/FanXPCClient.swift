@@ -5,6 +5,8 @@ import FandyCore
 import FandyHardware
 
 @MainActor final class FanXPCClient: PrivilegedFanClient {
+    var intelTrialArmed = false
+    var intelProfilesEnabled = false
     private var connection: NSXPCConnection?
     private var connectionToken = UUID()
     private var lease: ControlLease?
@@ -214,7 +216,17 @@ import FandyHardware
                 try snapshot.validate(now: ProcessInfo.processInfo.systemUptime, required: required)
                 guard helperGeneration < UInt64.max else { throw ControlError.staleSession }
                 helperGeneration += 1
-                let request = try Wire.encode(LeaseRequest(generation: helperGeneration, required: required))
+                var admission = LeaseRequest(generation: helperGeneration, required: required)
+                if !DeviceIdentity.current.appleSilicon {
+                    if intelProfilesEnabled && !intelTrialArmed {
+                        admission.intelProfileConsent = true
+                    } else {
+                        guard intelTrialArmed, !intelProfilesEnabled, required.isEmpty else { throw ControlError.hardwareUnqualified }
+                        intelTrialArmed = false
+                        admission.intelConsent = true
+                    }
+                }
+                let request = try Wire.encode(admission)
                 let data = try await dataCall(operation: "lease") { proxy, reply in proxy.beginLease(request, withReply: reply) }
                 try requireCurrent(token)
                 let received = try Wire.decode(ControlLease.self, from: data)

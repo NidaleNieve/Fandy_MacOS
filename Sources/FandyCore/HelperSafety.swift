@@ -103,7 +103,7 @@ public enum Wire {
         try autoreleasepool {
             guard !data.isEmpty, data.count <= maxBytes,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  Set(object.keys) == T.fields else { throw ControlError.malformedMessage }
+                  (Set(object.keys) == T.fields || (T.self == LeaseRequest.self && (Set(object.keys) == T.fields.union(["intelConsent"]) || Set(object.keys) == T.fields.union(["intelProfileConsent"])))) else { throw ControlError.malformedMessage }
             return try decode(type, from: data)
         }
     }
@@ -117,6 +117,10 @@ public enum Wire {
 }
 public protocol HelperCommand: Decodable { static var fields: Set<String> { get } }
 public struct LeaseRequest: Codable, Sendable, HelperCommand {
+    public var intelConsent: Bool?
+    public var intelProfileConsent: Bool?
+    public var permitsIntelTrial: Bool { intelConsent == true && intelProfileConsent == nil && required.isEmpty }
+    public var permitsIntelProfiles: Bool { intelProfileConsent == true && intelConsent == nil }
     public static let fields: Set<String> = ["version", "generation", "required"]
     public var version: Int
     public var generation: UInt64
