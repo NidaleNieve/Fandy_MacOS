@@ -7,6 +7,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Fandy application updates</description>
     <language>en</language>
     <item>
+      <title>0.5.0</title>
+      <description>Desktop widgets, smoother fan ramps, drag-and-drop profiles, improved M3 Pro sensor detection and helper recovery.</description>
+      <pubDate>Mon, 21 Dec 2026 12:22:26 GMT</pubDate>
+      <sparkle:version>56</sparkle:version>
+      <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/NidaleNieve/Fandy_MacOS/releases/download/v0.5.0/Fandy-0.5.0-arm64.dmg" length="3692072" type="application/octet-stream" sparkle:edSignature="PSg5ryLGTTe7O7lwp0djEzwDyulsfg0nNzAbJAp9LZsyBOfPlyDlQfn2dAY7J1GjBsamBgj3Me24qtyPZyTRBg=="></enclosure>
+    </item>
+    <item>
       <title>0.4.0</title>
       <description>Massively improved performance.</description>
       <pubDate>Fri, 30 Oct 2026 14:12:33 GMT</pubDate>
@@ -71,6 +80,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: TmEnl8nXsSAQmi444nddZ8XJPLFU3Rchww+IFcv7oH6ekh/wHRxGAw5YcPeR3Qm2rIoiidsNN1gV3qQdp2svBA==
-length: 5274
+edSignature: ZGTqDJVGvdERpsJB/U3MtlBO5CjVs9g0f/oAjA4AQaLEviCImahpsjH857D0XQ9145Gwzk9GeLYl0vxkU9vZAg==
+length: 5998
 -->
